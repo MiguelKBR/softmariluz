@@ -1,6 +1,14 @@
 import type { User } from '@supabase/supabase-js'
 
-export type AccountRole = 'admin' | 'lector'
+export type AccountRole = 'admin' | 'gestor' | 'lector'
+
+export function canManageRole(role: AccountRole | null | undefined) {
+  return role === 'admin' || role === 'gestor'
+}
+
+export function hasFullControl(role: AccountRole | null | undefined) {
+  return role === 'admin'
+}
 
 export interface AccountProfile {
   role: AccountRole

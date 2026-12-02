@@ -14,6 +14,7 @@ import {
   YAxis,
 } from 'recharts'
 import { useAuth } from '../auth/useAuth'
+import { canManageRole, hasFullControl } from '../auth/types'
 import {
   centsToDatabaseNumber,
   formatMoney,
@@ -115,6 +116,8 @@ function signedMoney(value: number) {
 
 export function CashControlPage() {
   const { profile } = useAuth()
+  const canManage = canManageRole(profile?.role)
+  const canReset = hasFullControl(profile?.role)
   const [control, setControl] = useState<CashControl | null>(null)
   const [movements, setMovements] = useState<CashMovement[]>([])
   const [movementType, setMovementType] =
@@ -284,6 +287,7 @@ export function CashControlPage() {
     const includedMonths = new Set(monthKeys)
     const totalsByCategory = new Map([
       ['pago_recibido', 0n],
+      ['interes_recibido', 0n],
       ['ingreso_salario', 0n],
       ['reinversion_prestamo', 0n],
       ['gasto_personal', 0n],
@@ -292,10 +296,15 @@ export function CashControlPage() {
     for (const movement of movements) {
       if (!includedMonths.has(monthKey(movement.created_at))) continue
       if (movement.tipo === 'pago_recibido' || movement.tipo === 'reversion_pago_prueba') {
+        const interest = amountToCents(movement.intereses)
         totalsByCategory.set(
           'pago_recibido',
           (totalsByCategory.get('pago_recibido') ?? 0n) +
-            amountToCents(movement.monto),
+            amountToCents(movement.monto) - interest,
+        )
+        totalsByCategory.set(
+          'interes_recibido',
+          (totalsByCategory.get('interes_recibido') ?? 0n) + interest,
         )
       } else if (movement.tipo === 'ingreso_salario') {
         totalsByCategory.set(
@@ -323,24 +332,29 @@ export function CashControlPage() {
 
     return [
       {
-        name: 'Pagos recibidos',
+        name: 'Pagos recibidos (capital)',
         value: Number(totalsByCategory.get('pago_recibido') ?? 0n) / 100,
-        color: '#047857',
+        color: '#bfdbfe',
+      },
+      {
+        name: 'Intereses recibidos',
+        value: Number(totalsByCategory.get('interes_recibido') ?? 0n) / 100,
+        color: '#bbf7d0',
       },
       {
         name: 'Ingresos provenientes de salario',
         value: Number(totalsByCategory.get('ingreso_salario') ?? 0n) / 100,
-        color: '#2563eb',
+        color: '#ddd6fe',
       },
       {
-        name: 'Reinversión en préstamos',
+        name: 'Dinero reinvertido',
         value: Number(totalsByCategory.get('reinversion_prestamo') ?? 0n) / 100,
-        color: '#9333ea',
+        color: '#fef08a',
       },
       {
         name: 'Gastos personales',
         value: Number(totalsByCategory.get('gasto_personal') ?? 0n) / 100,
-        color: '#f97316',
+        color: '#fecaca',
       },
     ]
   }, [monthKeys, movements])
@@ -379,7 +393,7 @@ export function CashControlPage() {
     }
     if (
       !window.confirm(
-        'Esto borrará de forma permanente los movimientos del control financiero de Mariluz y permitirá iniciarlo desde cero. ¿Quieres continuar?',
+        'Esto borrará los movimientos del control financiero de Mariluz y lo dejará iniciado desde cero, sin saldo inicial. ¿Quieres continuar?',
       )
     ) {
       return
@@ -391,7 +405,7 @@ export function CashControlPage() {
     try {
       const { error } = await supabase.rpc('reiniciar_control_caja')
       if (error) throw error
-      setSuccessMessage('El control financiero se reinició.')
+      setSuccessMessage('El control financiero se reinició y quedó iniciado en cero.')
       await loadData()
     } catch (error) {
       console.error('No se pudo reiniciar el control financiero.', error)
@@ -434,7 +448,9 @@ export function CashControlPage() {
     } catch (error) {
       console.error('No se pudo guardar el movimiento financiero.', error)
       setErrorMessage(
-        'No se pudo registrar el movimiento. Revisa el saldo disponible y vuelve a intentarlo.',
+        error instanceof Error
+          ? `No se pudo registrar el movimiento: ${error.message}`
+          : 'No se pudo registrar el movimiento. Revisa el saldo disponible y vuelve a intentarlo.',
       )
     } finally {
       setSubmitting(false)
@@ -446,15 +462,14 @@ export function CashControlPage() {
       <div className="flex flex-wrap items-end justify-between gap-4">
         <div>
           <p className="text-sm font-semibold text-emerald-800">
-            Solo administrador · Cartera Mariluz
+            Administración financiera · Cartera Mariluz
           </p>
           <h1 className="mt-1 text-3xl font-semibold tracking-tight text-slate-950">
-            Control financiero
+            Control Financiero
           </h1>
           <p className="mt-2 max-w-2xl text-sm leading-6 text-slate-600">
             Sigue los pagos recibidos, el dinero reinvertido en préstamos y los
-            gastos. El saldo empieza en cero al iniciar el control; los
-            movimientos financieros se registran desde ese momento.
+            gastos.
           </p>
         </div>
         {control ? (
@@ -472,14 +487,16 @@ export function CashControlPage() {
                 <option value={12}>Últimos 12 meses</option>
               </select>
             </label>
-            <button
-              type="button"
-              disabled={submitting || profile?.role !== 'admin'}
-              onClick={() => void handleResetControl()}
-              className="min-h-11 rounded-lg border border-red-300 px-4 py-2 text-sm font-semibold text-red-800 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-60"
-            >
-              Reiniciar y volver a iniciar
-            </button>
+            {canReset && (
+              <button
+                type="button"
+                disabled={submitting}
+                onClick={() => void handleResetControl()}
+                className="min-h-11 rounded-lg border border-red-300 px-4 py-2 text-sm font-semibold text-red-800 hover:bg-red-50 disabled:cursor-not-allowed disabled:opacity-60"
+              >
+                Reiniciar control financiero
+              </button>
+            )}
           </div>
         ) : null}
       </div>
@@ -519,7 +536,7 @@ export function CashControlPage() {
           </p>
           <button
             type="button"
-            disabled={submitting || profile?.role !== 'admin'}
+            disabled={submitting || !canManage}
             onClick={() => void handleStartControl()}
             className="mt-5 min-h-11 rounded-lg bg-emerald-700 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-800 disabled:cursor-not-allowed disabled:opacity-60"
           >
@@ -530,40 +547,50 @@ export function CashControlPage() {
         <>
           <section className="mt-7 grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
             {[
-              { label: 'Saldo disponible', value: formatMoney(totals.balance), primary: true },
-              { label: 'Pagos recibidos', value: formatMoney(totals.payments) },
+              {
+                label: 'Saldo disponible',
+                value: formatMoney(totals.balance),
+                title: 'Este dinero es lo que debe estar en el banco.',
+                color: 'border-emerald-800 bg-emerald-800 text-white',
+              },
+              {
+                label: 'Pagos recibidos',
+                value: formatMoney(totals.payments),
+                title: 'Dinero movido en su totalidad por pagos recibidos.',
+                color: 'border-blue-200 bg-blue-100 text-slate-950',
+              },
               {
                 label: 'Intereses recibidos',
                 value: formatMoney(totals.interest),
+                title: 'Ganancias recibidas por pago de intereses.',
+                color: 'border-green-200 bg-green-100 text-slate-950',
               },
               {
                 label: 'Ingresos provenientes de salario',
                 value: formatMoney(totals.salary),
+                title: 'Dinero agregado desde el salario para financiar préstamos.',
+                color: 'border-violet-200 bg-violet-100 text-slate-950',
               },
               {
                 label: 'Dinero reinvertido',
                 value: formatMoney(totals.reinvested),
+                title:
+                  'Total neto de desembolsos de préstamos desde el inicio del control. Se financia con salario, intereses recibidos y capital recuperado.',
+                color: 'border-amber-200 bg-amber-100 text-slate-950',
               },
               {
                 label: 'Gastos personales',
                 value: formatMoney(totals.expenses),
+                title: 'Gastos personales descontados del saldo disponible.',
+                color: 'border-red-200 bg-red-100 text-slate-950',
               },
             ].map((card) => (
               <article
                 key={card.label}
-                className={`rounded-2xl border p-5 shadow-sm ${
-                  card.primary
-                    ? 'border-emerald-800 bg-emerald-800 text-white'
-                    : 'border-slate-200 bg-white text-slate-950'
-                }`}
+                title={card.title}
+                className={`rounded-2xl border p-5 shadow-sm ${card.color}`}
               >
-                <p
-                  className={`text-sm ${
-                    card.primary ? 'text-emerald-100' : 'text-slate-600'
-                  }`}
-                >
-                  {card.label}
-                </p>
+                <p className="text-sm">{card.label}</p>
                 <p className="mt-2 text-2xl font-semibold">{card.value}</p>
               </article>
             ))}
@@ -601,7 +628,7 @@ export function CashControlPage() {
                       <LabelList
                         dataKey="name"
                         position="insideLeft"
-                        fill="#ffffff"
+                        fill="#1e293b"
                         fontSize={12}
                         fontWeight={600}
                       />
@@ -625,7 +652,7 @@ export function CashControlPage() {
                 Distribución del periodo
               </h2>
               <p className="mt-1 text-sm text-slate-600">
-                Pagos, salario, reinversión y gastos del periodo seleccionado.
+                Pagos de capital e intereses, salario, desembolsos netos y gastos del periodo.
               </p>
               {doughnutData.length === 0 ? (
                 <div className="mt-5 flex h-80 items-center justify-center rounded-xl bg-slate-50 text-center text-sm text-slate-500">
@@ -651,6 +678,16 @@ export function CashControlPage() {
                         {doughnutData.map((item) => (
                           <Cell key={item.name} fill={item.color} />
                         ))}
+                        <LabelList
+                          dataKey="value"
+                          position="inside"
+                          formatter={(value) =>
+                            formatMoney(BigInt(Math.round(Number(value) * 100)))
+                          }
+                          fill="#1e293b"
+                          fontSize={10}
+                          fontWeight={700}
+                        />
                       </Pie>
                       <Tooltip
                         formatter={(value) => [

@@ -1,6 +1,7 @@
 import { useEffect, useState } from 'react'
 import { Link, useParams } from 'react-router-dom'
 import { useAuth } from '../auth/useAuth'
+import { canManageRole } from '../auth/types'
 import { formatUsPhone } from '../lib/us-phone'
 import { formatMoney, parseDecimalUnits } from '../lib/loan-calculation'
 import {
@@ -14,7 +15,6 @@ interface BorrowerProfile {
   id: string
   cartera_id: string
   nombre: string
-  identificacion: string | null
   email: string | null
   telefono: string | null
   direccion: string | null
@@ -24,6 +24,7 @@ interface BorrowerProfile {
   codigo_postal: string | null
   referido_por: string | null
   documento_path: string | null
+  bloqueado_prestamo: boolean
 }
 
 interface BorrowerLoan {
@@ -61,8 +62,11 @@ export function BorrowerProfilePage() {
   const [signedDocument, setSignedDocument] = useState<string | null>(null)
   const [openingDocument, setOpeningDocument] = useState(false)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
-  const isAdmin = profile?.role === 'admin'
-  const basePath = isAdmin ? '/admin' : '/cartera'
+  const canManage = canManageRole(profile?.role)
+  const basePath = canManage ? '/admin' : '/cartera'
+  const activeLoans = loans.filter(
+    (loan) => loan.estado === 'activo' || loan.estado === 'atrasado',
+  )
 
   async function openIdentityDocument() {
     if (!supabase || !borrower?.documento_path) return
@@ -94,13 +98,15 @@ export function BorrowerProfilePage() {
         supabase
           .from('cuotas')
           .select(
-            'prestamo_id, numero, fecha_vencimiento, capital, intereses, monto, estado',
+            'id, prestamo_id, numero, fecha_vencimiento, capital, intereses, monto, estado',
           )
           .eq('prestamo_id', loan.id)
           .order('numero'),
         supabase
           .from('pagos')
-          .select('prestamo_id, monto, pagado_en, notas')
+          .select(
+            'id, prestamo_id, cuota_id, monto, pagado_en, tipo, pago_referenciado_id',
+          )
           .eq('prestamo_id', loan.id)
           .order('pagado_en'),
       ])
@@ -140,7 +146,7 @@ export function BorrowerProfilePage() {
       const { data: borrowerData, error: borrowerError } = await supabase
         .from('deudores')
         .select(
-          'id, cartera_id, nombre, identificacion, email, telefono, direccion, apartamento, ciudad, estado, codigo_postal, referido_por, documento_path',
+          'id, cartera_id, nombre, email, telefono, direccion, apartamento, ciudad, estado, codigo_postal, referido_por, documento_path, bloqueado_prestamo',
         )
         .eq('id', deudorId)
         .maybeSingle()
@@ -214,11 +220,28 @@ export function BorrowerProfilePage() {
                 {borrower.nombre}
               </h1>
               <p className="mt-2 text-sm text-slate-600">
-                Identificación: {borrower.identificacion || 'No registrada'}
+                {borrower.bloqueado_prestamo
+                  ? 'Cliente con crédito incobrable'
+                  : 'Información del cliente'}
               </p>
             </div>
-            <div className="flex flex-col gap-2 sm:flex-row">
-              {isAdmin && (
+            <div className="flex flex-col gap-2 sm:items-end">
+              {activeLoans.length > 0 && (
+                <div className="flex flex-wrap items-center gap-2">
+                  {activeLoans.map((loan) => (
+                    <span
+                      key={loan.id}
+                      className="rounded-full bg-emerald-50 px-3 py-1 text-sm font-bold text-emerald-900"
+                    >
+                      {loan.codigo}
+                    </span>
+                  ))}
+                  <span className="rounded-full bg-emerald-100 px-3 py-1 text-base font-bold text-emerald-900">
+                    Activo
+                  </span>
+                </div>
+              )}
+              {canManage && !borrower.bloqueado_prestamo && (
                 <Link
                   to={`/admin/prestamos?deudor=${borrower.id}`}
                   className="inline-flex min-h-11 items-center justify-center rounded-lg bg-emerald-700 px-4 py-2 text-sm font-semibold text-white hover:bg-emerald-800"
@@ -228,6 +251,12 @@ export function BorrowerProfilePage() {
               )}
             </div>
           </div>
+
+          {borrower.bloqueado_prestamo && (
+            <p className="mt-4 rounded-lg border border-red-200 bg-red-50 px-4 py-3 text-sm font-semibold text-red-800">
+              ★ No se pueden crear nuevos préstamos para este cliente porque tiene un crédito incobrable.
+            </p>
+          )}
 
           {pdfError && (
             <p
@@ -356,10 +385,24 @@ export function BorrowerProfilePage() {
                     >
                       <div className="flex flex-col gap-2 sm:flex-row sm:items-center sm:justify-between">
                         <h3 className="font-semibold text-slate-950">
-                          Préstamo
+                          Préstamo {loan.codigo}
                         </h3>
-                        <span className="w-fit rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold capitalize text-slate-700">
-                          {loan.estado}
+                        <span className={`w-fit rounded-full px-3 py-1 text-base font-bold ${
+                          loan.estado === 'activo'
+                            ? 'bg-emerald-100 text-emerald-900'
+                            : loan.estado === 'incobrable'
+                              ? 'bg-red-100 text-red-800'
+                              : loan.estado === 'atrasado'
+                                ? 'bg-amber-100 text-amber-900'
+                                : 'bg-slate-100 text-slate-700'
+                        }`}>
+                          {loan.estado === 'incobrable'
+                            ? 'Crédito incobrable'
+                            : loan.estado === 'atrasado'
+                              ? 'Atrasado'
+                              : loan.estado === 'terminado'
+                                ? 'Terminado'
+                                : 'Activo'}
                         </span>
                       </div>
                       <dl className="grid gap-3 rounded-xl bg-slate-50 p-3 text-sm sm:grid-cols-2 lg:grid-cols-4">

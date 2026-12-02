@@ -1,6 +1,7 @@
 import { useEffect, useState, type ReactNode } from 'react'
 import { Link, NavLink, useNavigate } from 'react-router-dom'
 import { useAuth } from '../auth/useAuth'
+import { canManageRole } from '../auth/types'
 
 function Brand() {
   return (
@@ -27,8 +28,8 @@ export function WorkspaceLayout({
   const [signOutError, setSignOutError] = useState<string | null>(null)
   const [showBackToTop, setShowBackToTop] = useState(false)
   const navigate = useNavigate()
-  const isAdmin = profile?.role === 'admin'
-  const basePath = isAdmin ? '/admin' : '/cartera'
+  const canManage = canManageRole(profile?.role)
+  const basePath = canManage ? '/admin' : '/cartera'
 
   async function handleSignOut() {
     setSignOutError(null)
@@ -94,12 +95,12 @@ export function WorkspaceLayout({
           <NavLink to={`${basePath}/historial`} className={linkClass}>
             Historial
           </NavLink>
-          {isAdmin && (
+          {canManage && (
             <NavLink
               to="/admin/control-financiero"
               className={linkClass}
             >
-              Control financiero
+              Control Financiero
             </NavLink>
           )}
         </nav>

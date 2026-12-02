@@ -7,7 +7,6 @@ const paymentTimeZone = 'America/New_York'
 
 export interface PdfBorrower {
   nombre: string
-  identificacion: string | null
   email?: string | null
   telefono: string | null
   direccion: string | null
@@ -30,6 +29,7 @@ export interface PdfLoan {
 }
 
 export interface PdfInstallment {
+  id: string
   prestamo_id: string
   numero: number
   fecha_vencimiento: string
@@ -40,9 +40,13 @@ export interface PdfInstallment {
 }
 
 export interface PdfPayment {
+  id?: string
   prestamo_id: string
+  cuota_id?: string | null
+  pago_referenciado_id?: string | null
   monto: number
   pagado_en: string
+  tipo?: string
 }
 
 export interface PdfBorrowerRow extends PdfBorrower {
@@ -62,6 +66,7 @@ interface ConsolidatedReportRow {
   pagado: bigint
   cuotasPagadas: number
   cuotasRestantes: number
+  interesesPagadosEnCuotas: number[]
 }
 
 function cents(value: number) {
@@ -108,6 +113,14 @@ function generatedAtLabel() {
     dateStyle: 'medium',
     timeStyle: 'short',
   }).format(new Date())
+}
+
+function dateTimeLabel(timestamp: string) {
+  return new Intl.DateTimeFormat('es-US', {
+    dateStyle: 'short',
+    timeStyle: 'short',
+    timeZone: paymentTimeZone,
+  }).format(new Date(timestamp))
 }
 
 function currentPaymentZoneDate() {
@@ -245,7 +258,9 @@ async function buildClientLoanPdf(
       item.fecha_vencimiento < overdueAfterGraceDate,
   )
   const status =
-    loan.estado === 'terminado'
+    loan.estado === 'incobrable'
+      ? 'Crédito incobrable'
+      : loan.estado === 'terminado'
       ? 'Terminado'
       : hasOverdueInstallment
       ? 'Atrasado'
@@ -296,7 +311,7 @@ async function buildClientLoanPdf(
 
   const customerTop = 31
   const customerColumnWidth = columnWidth - 12
-  const addressWidth = customerColumnWidth
+  const addressWidth = contentWidth - 12
   const phoneWidth = customerColumnWidth
   const addressLines = pdf.splitTextToSize(addressLabel(borrower), addressWidth) as string[]
   const phoneLines = pdf.splitTextToSize(
@@ -304,33 +319,25 @@ async function buildClientLoanPdf(
     phoneWidth,
   ) as string[]
   const customerHeight =
-    43 + Math.max(0, Math.max(addressLines.length, phoneLines.length) - 1) * 4.5
+    43 + Math.max(0, addressLines.length - 1) * 4.5
   pdf.setFillColor(248, 250, 252)
   pdf.setDrawColor(226, 232, 240)
   pdf.roundedRect(contentLeft, customerTop, contentWidth, customerHeight, 2, 2, 'FD')
   drawSectionTitle('Información del cliente', customerTop + 8)
-  drawField('Nombre', borrower.nombre, contentLeft + 6, customerTop + 17, columnWidth - 12)
+  drawField('Nombre', borrower.nombre, contentLeft + 6, customerTop + 17, customerColumnWidth)
   drawField(
-    'Identificación',
-    borrower.identificacion || 'No registrada',
+    'Teléfono',
+    phoneLines.join(' '),
     contentLeft + columnWidth + 4,
     customerTop + 17,
-    customerColumnWidth,
+    phoneWidth,
   )
-  const contactY = customerTop + 31
   drawField(
     'Dirección',
     addressLabel(borrower),
     contentLeft + 6,
-    contactY,
+    customerTop + 31,
     addressWidth,
-  )
-  drawField(
-    'Teléfono',
-    formatUsPhone(borrower.telefono) || 'No registrado',
-    contentLeft + columnWidth + 4,
-    contactY,
-    phoneWidth,
   )
 
   const loanTop = customerTop + customerHeight + 5
@@ -377,6 +384,56 @@ async function buildClientLoanPdf(
 
   const tableStart = loanTop + loanHeight + 5
 
+  const reversedPaymentIds = new Set(
+    payments
+      .filter(
+        (payment) =>
+          payment.tipo === 'ajuste' && payment.pago_referenciado_id,
+      )
+      .map((payment) => payment.pago_referenciado_id),
+  )
+  const interestPaymentsByInstallment = new Map<string, PdfPayment[]>()
+  for (const payment of payments) {
+    if (
+      payment.tipo !== 'solo_intereses' ||
+      !payment.cuota_id ||
+      reversedPaymentIds.has(payment.id ?? null)
+    ) {
+      continue
+    }
+    const events = interestPaymentsByInstallment.get(payment.cuota_id) ?? []
+    events.push(payment)
+    interestPaymentsByInstallment.set(payment.cuota_id, events)
+  }
+  const scheduleRows: string[][] = []
+  for (const item of installments) {
+    const interestPayments = interestPaymentsByInstallment.get(item.id) ?? []
+    scheduleRows.push([
+      whole(item.numero),
+      dateLabel(item.fecha_vencimiento, true),
+      money(cents(item.capital)),
+      money(cents(item.intereses)),
+      money(cents(item.monto)),
+      money(item.estado === 'pendiente' ? cents(item.monto) : 0n),
+      item.estado === 'pagada'
+        ? 'Pagada'
+        : interestPayments.length > 0
+          ? 'Pagado solo intereses'
+          : 'Pendiente',
+    ])
+    for (const payment of interestPayments) {
+      scheduleRows.push([
+        `Interés pagado · Cuota ${whole(item.numero)}`,
+        dateTimeLabel(payment.pagado_en),
+        '',
+        money(cents(payment.monto)),
+        '',
+        '',
+        'Prórroga; no abona a cuota',
+      ])
+    }
+  }
+
   autoTable(pdf, {
     startY: tableStart,
     head: [[
@@ -388,15 +445,7 @@ async function buildClientLoanPdf(
       'Saldo por pagar',
       'Estado',
     ]],
-    body: installments.map((item) => [
-      whole(item.numero),
-      dateLabel(item.fecha_vencimiento, true),
-      money(cents(item.capital)),
-      money(cents(item.intereses)),
-      money(cents(item.monto)),
-      money(item.estado === 'pendiente' ? cents(item.monto) : 0n),
-      item.estado === 'pagada' ? 'Pagada' : 'Pendiente',
-    ]),
+    body: scheduleRows,
     foot: [[
       'TOTAL',
       '',
@@ -407,11 +456,21 @@ async function buildClientLoanPdf(
       '',
     ]],
     showFoot: 'lastPage',
-    styles: { fontSize: 7, cellPadding: 1.5 },
+    styles: { fontSize: 7, cellPadding: 1.5, halign: 'center' },
     headStyles: { fillColor: [4, 120, 87] },
     footStyles: { fillColor: [226, 232, 240], textColor: [15, 23, 42], fontStyle: 'bold' },
     margin: { left: contentLeft, right: contentLeft, bottom: 30 },
     didDrawPage: () => drawClientPdfFooter(pdf, whatsappLogo),
+    didParseCell: (data) => {
+      const firstCell = data.row.raw as string[] | undefined
+      if (firstCell?.[0]?.startsWith('Interés pagado')) {
+        data.cell.styles.fillColor = [254, 243, 199]
+        data.cell.styles.textColor = [120, 53, 15]
+      } else if (firstCell?.[6] === 'Pagado solo intereses') {
+        data.cell.styles.fillColor = [254, 243, 199]
+        data.cell.styles.textColor = [120, 53, 15]
+      }
+    },
     columnStyles: {
       0: { cellWidth: 14 },
       1: { cellWidth: 26 },
@@ -479,6 +538,14 @@ function reportRows(
     const loanInstallments = installmentsByLoan.get(loan.id) ?? []
     const loanPayments = paymentsByLoan.get(loan.id) ?? []
     const totals = loanTotals(loanInstallments, loanPayments)
+    const reversedPaymentIds = new Set(
+      loanPayments
+        .filter(
+          (payment) =>
+            payment.tipo === 'ajuste' && payment.pago_referenciado_id,
+        )
+        .map((payment) => payment.pago_referenciado_id),
+    )
     const installmentDates = loanInstallments
       .map((item) => item.fecha_vencimiento)
       .sort()
@@ -494,6 +561,22 @@ function reportRows(
       pagado: totals.paid,
       cuotasPagadas: totals.paidCount,
       cuotasRestantes: totals.remainingCount,
+      interesesPagadosEnCuotas: [
+        ...new Set(
+          loanPayments
+            .filter(
+              (payment) =>
+                payment.tipo === 'solo_intereses' &&
+                payment.cuota_id &&
+                !reversedPaymentIds.has(payment.id ?? null),
+            )
+            .map((payment) =>
+              loanInstallments.find((installment) => installment.id === payment.cuota_id)
+                ?.numero,
+            )
+            .filter((number): number is number => number !== undefined),
+        ),
+      ],
     }
   })
   return loanRows
@@ -551,6 +634,7 @@ export function generateConsolidatedLoansPdf(
       'Ha pagado',
       'Cuotas pagadas',
       'Cuotas\npendientes',
+      'Pagado solo intereses',
     ]],
     body: rows.map((row) => [
       row.nombre,
@@ -564,6 +648,9 @@ export function generateConsolidatedLoansPdf(
       money(row.pagado),
       whole(row.cuotasPagadas),
       whole(row.cuotasRestantes),
+      row.interesesPagadosEnCuotas.length
+        ? row.interesesPagadosEnCuotas.map((number) => `Cuota ${number}`).join(', ')
+        : '—',
     ]),
     foot: [[
       `TOTAL (${whole(rows.length)} registros)`,
@@ -577,9 +664,15 @@ export function generateConsolidatedLoansPdf(
       '',
       '',
       '',
+      '',
     ]],
     showFoot: 'lastPage',
-    styles: { fontSize: 7, cellPadding: 2, overflow: 'linebreak' },
+    styles: {
+      fontSize: 7,
+      cellPadding: 2,
+      overflow: 'linebreak',
+      halign: 'center',
+    },
     headStyles: { fillColor: [4, 120, 87] },
     footStyles: {
       fillColor: [226, 232, 240],
@@ -599,6 +692,7 @@ export function generateConsolidatedLoansPdf(
       8: { cellWidth: 22 },
       9: { cellWidth: 20 },
       10: { cellWidth: 22 },
+      11: { cellWidth: 28 },
     },
   })
 

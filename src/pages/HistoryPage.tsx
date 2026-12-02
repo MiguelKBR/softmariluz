@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useState } from 'react'
 import { Link } from 'react-router-dom'
 import { useAuth } from '../auth/useAuth'
+import { canManageRole, hasFullControl } from '../auth/types'
 import { useWalletFilter } from '../hooks/useWalletFilter'
 import { formatMoney, parseDecimalUnits } from '../lib/loan-calculation'
 import { supabase } from '../lib/supabase'
@@ -13,7 +14,6 @@ interface Wallet {
 interface HistoryBorrower {
   id: string
   nombre: string
-  identificacion: string | null
 }
 
 interface HistoryLoan {
@@ -26,6 +26,7 @@ interface HistoryLoan {
   numero_cuotas: number
   fecha_inicio: string
   fecha_fin: string
+  estado: string
   notas: string | null
   created_at: string
 }
@@ -44,10 +45,11 @@ function formatAmount(value: number) {
 
 export function HistoryPage() {
   const { profile } = useAuth()
-  const isAdmin = profile?.role === 'admin'
+  const canManage = canManageRole(profile?.role)
+  const canDelete = hasFullControl(profile?.role)
   const [wallets, setWallets] = useState<Wallet[]>([])
   const [walletFilter, setWalletFilter] = useWalletFilter(
-    isAdmin,
+    canDelete,
     profile?.carteraId,
   )
   const [borrowers, setBorrowers] = useState<HistoryBorrower[]>([])
@@ -71,7 +73,7 @@ export function HistoryPage() {
     setErrorMessage(null)
     try {
       let permittedWallets: Wallet[] = []
-      if (isAdmin) {
+      if (canDelete) {
         const { data, error } = await supabase
           .from('carteras')
           .select('id, nombre')
@@ -88,7 +90,7 @@ export function HistoryPage() {
         permittedWallets = data ? [data] : []
       }
       if (
-        isAdmin &&
+        canDelete &&
         permittedWallets[0] &&
         !permittedWallets.some((wallet) => wallet.id === walletFilter)
       ) {
@@ -98,15 +100,15 @@ export function HistoryPage() {
       const [borrowerResult, loanResult] = await Promise.all([
         supabase
           .from('deudores')
-          .select('id, nombre, identificacion')
+          .select('id, nombre')
           .order('nombre')
           .limit(5000),
         supabase
           .from('prestamos')
           .select(
-            'id, codigo, cartera_id, deudor_id, monto, tasa_interes, numero_cuotas, fecha_inicio, fecha_fin, notas, created_at',
+            'id, codigo, cartera_id, deudor_id, monto, tasa_interes, numero_cuotas, fecha_inicio, fecha_fin, estado, notas, created_at',
           )
-          .eq('estado', 'terminado')
+          .in('estado', ['terminado', 'incobrable'])
           .order('fecha_fin', { ascending: false })
           .limit(5000),
       ])
@@ -124,14 +126,14 @@ export function HistoryPage() {
     } finally {
       setLoading(false)
     }
-  }, [isAdmin, profile, setWalletFilter, walletFilter])
+  }, [canDelete, profile, setWalletFilter, walletFilter])
 
   useEffect(() => {
     queueMicrotask(() => void loadData())
   }, [loadData])
 
   async function deleteLoan(loan: HistoryLoan) {
-    if (!isAdmin || !supabase) return
+    if (!canDelete || !supabase) return
     const confirmed = window.confirm(
       '¿Eliminar este préstamo terminado y sus cuotas, pagos y prórrogas? La auditoría histórica se conservará. Esta acción es irreversible.',
     )
@@ -172,8 +174,7 @@ export function HistoryPage() {
     const matchesSearch =
       !normalizedSearch ||
       loan.codigo.toLocaleLowerCase().includes(normalizedSearch) ||
-      borrower?.nombre.toLocaleLowerCase().includes(normalizedSearch) ||
-      borrower?.identificacion?.toLocaleLowerCase().includes(normalizedSearch)
+      borrower?.nombre.toLocaleLowerCase().includes(normalizedSearch)
     return (
       matchesWallet &&
       matchesSearch &&
@@ -190,12 +191,12 @@ export function HistoryPage() {
           Préstamos terminados
         </h1>
         <p className="mt-2 text-sm leading-6 text-slate-600">
-          Busca por número de préstamo, nombre, identificación o fecha de finalización.
+          Busca por número de préstamo, nombre o fecha de finalización.
         </p>
       </div>
 
       <div className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        {isAdmin && (
+        {canDelete && (
           <label className="block text-sm font-medium text-slate-800">
             Cartera
             <select
@@ -212,17 +213,17 @@ export function HistoryPage() {
           </label>
         )}
         <label className="block text-sm font-medium text-slate-800">
-          Buscar por número de préstamo, nombre o identificación
+          Buscar por número de préstamo o nombre
           <input
             type="search"
             value={search}
             onChange={(event) => setSearch(event.target.value)}
-            placeholder="Código, nombre o identificación"
+            placeholder="Código o nombre"
             className="mt-2 min-h-11 w-full rounded-lg border border-slate-300 bg-white px-3 text-base"
           />
         </label>
         <label className="block text-sm font-medium text-slate-800">
-          Finalizado desde
+          Filtrar desde
           <input
             type="date"
             value={dateFrom}
@@ -231,7 +232,7 @@ export function HistoryPage() {
           />
         </label>
         <label className="block text-sm font-medium text-slate-800">
-          Finalizado hasta
+          Filtrar hasta
           <input
             type="date"
             value={dateTo}
@@ -281,27 +282,30 @@ export function HistoryPage() {
                   <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                     <div className="min-w-0">
                       <Link
-                        to={`${isAdmin ? '/admin' : '/cartera'}/deudores/${loan.deudor_id}`}
+                        to={`${canManage ? '/admin' : '/cartera'}/deudores/${loan.deudor_id}`}
                         className="font-semibold text-slate-950 underline decoration-slate-300 underline-offset-4 hover:text-emerald-800"
                       >
-                        {borrower?.nombre ?? 'Deudor'}
+                        {borrower?.nombre ?? 'Deudor'} · {loan.codigo}
                       </Link>
-                      <p className="mt-1 text-sm text-slate-600">
-                        Identificación: {borrower?.identificacion || 'No registrada'}
-                      </p>
-                      {isAdmin && (
+                      {canDelete && (
                         <p className="mt-1 text-sm text-slate-500">
                           {walletById.get(loan.cartera_id) ?? 'Cartera'}
                         </p>
                       )}
                     </div>
                     <div className="flex flex-wrap items-center gap-2">
-                      <span className="w-fit rounded-full bg-slate-100 px-3 py-1 text-xs font-semibold text-slate-700">
-                        {loan.notas?.includes('Liquidado por refinanciación')
-                          ? 'Liquidado por refinanciación'
-                          : 'Pagado en su totalidad'}
+                      <span className={`w-fit rounded-full px-3 py-1 text-sm font-bold ${
+                        loan.estado === 'incobrable'
+                          ? 'bg-red-100 text-red-800'
+                          : 'bg-slate-100 text-slate-700'
+                      }`}>
+                        {loan.estado === 'incobrable'
+                          ? 'Crédito incobrable'
+                          : loan.notas?.includes('Liquidado por refinanciación')
+                            ? 'Liquidado por refinanciación'
+                            : 'Pagado en su totalidad'}
                       </span>
-                      {isAdmin && (
+                      {canDelete && (
                         <button
                           type="button"
                           disabled={deletingLoanId === loan.id}
@@ -350,7 +354,7 @@ export function HistoryPage() {
                     </div>
                   </dl>
                   <Link
-                    to={`${isAdmin ? '/admin' : '/cartera'}/prestamos/${loan.id}`}
+                    to={`${canManage ? '/admin' : '/cartera'}/prestamos/${loan.id}`}
                     className="mt-4 inline-flex min-h-10 items-center justify-center rounded-lg border border-emerald-700 px-3 text-center text-sm font-semibold text-emerald-800 hover:bg-emerald-50"
                   >
                     Ver información y cronograma

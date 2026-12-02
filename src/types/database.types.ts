@@ -175,7 +175,7 @@ export type Database = {
           email: string | null
           estado: string | null
           id: string
-          identificacion: string | null
+          bloqueado_prestamo: boolean
           nombre: string
           referido_por: string | null
           telefono: string | null
@@ -192,7 +192,7 @@ export type Database = {
           email?: string | null
           estado?: string | null
           id?: string
-          identificacion?: string | null
+          bloqueado_prestamo?: boolean
           nombre: string
           referido_por?: string | null
           telefono?: string | null
@@ -209,7 +209,7 @@ export type Database = {
           email?: string | null
           estado?: string | null
           id?: string
-          identificacion?: string | null
+          bloqueado_prestamo?: boolean
           nombre?: string
           referido_por?: string | null
           telefono?: string | null
@@ -534,6 +534,7 @@ export type Database = {
     Functions: {
       current_user_cartera_id: { Args: never; Returns: string }
       current_user_role: { Args: never; Returns: string }
+      can_manage: { Args: never; Returns: boolean }
       iniciar_control_caja: {
         Args: never
         Returns: string
@@ -555,6 +556,10 @@ export type Database = {
         Returns: undefined
       }
       is_admin: { Args: never; Returns: boolean }
+      marcar_prestamo_incobrable: {
+        Args: { p_prestamo_id: string }
+        Returns: undefined
+      }
       refinanciar_prestamo: {
         Args: {
           p_cartera_id: string

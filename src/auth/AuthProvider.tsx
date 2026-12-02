@@ -50,7 +50,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
       return
     }
 
-    if (data.rol !== 'admin' && data.rol !== 'lector') {
+    if (
+      data.rol !== 'admin' &&
+      data.rol !== 'gestor' &&
+      data.rol !== 'lector'
+    ) {
       setProfileError(
         'El rol de esta cuenta no es válido. Pide al administrador que revise su perfil.',
       )
@@ -59,11 +63,11 @@ export function AuthProvider({ children }: { children: ReactNode }) {
     }
 
     if (
-      data.rol === 'lector' &&
+      data.rol !== 'admin' &&
       (typeof data.cartera_id !== 'string' || data.cartera_id.length === 0)
     ) {
       setProfileError(
-        'Esta cuenta de lector no tiene una cartera asignada. Pide al administrador que revise su perfil.',
+        'Esta cuenta no tiene una cartera asignada. Pide al administrador que revise su perfil.',
       )
       setLoading(false)
       return
@@ -71,7 +75,7 @@ export function AuthProvider({ children }: { children: ReactNode }) {
 
     setProfile({
       role: data.rol,
-      carteraId: data.rol === 'lector' ? data.cartera_id : null,
+      carteraId: data.rol === 'admin' ? null : data.cartera_id,
     })
     setLoading(false)
   }, [])

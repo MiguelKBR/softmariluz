@@ -342,7 +342,7 @@ function LoginPage() {
 }
 
 function homeForRole(role: AccountRole) {
-  return role === 'admin' ? '/admin' : '/cartera'
+  return role === 'lector' ? '/cartera' : '/admin'
 }
 
 function IndexRedirect() {
@@ -368,7 +368,11 @@ function ProtectedRoute({
     return <Navigate to="/login" state={{ from: location }} replace />
   }
   if (profileError || !profile) return <ProfileProblem />
-  if (profile.role !== role) {
+  const authorized =
+    role === 'admin'
+      ? profile.role === 'admin' || profile.role === 'gestor'
+      : profile.role === role
+  if (!authorized) {
     return <Navigate to={homeForRole(profile.role)} replace />
   }
 
@@ -391,7 +395,7 @@ function WorkspaceRoutes({ role }: { role: AccountRole }) {
           <Route path="prestamos" element={<LoansPage />} />
           <Route path="prestamos/:prestamoId" element={<LoansPage />} />
           <Route path="historial" element={<HistoryPage />} />
-          {role === 'admin' && (
+          {(role === 'admin' || role === 'gestor') && (
             <Route
               path="control-financiero"
               element={<CashControlPage />}

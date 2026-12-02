@@ -81,6 +81,8 @@ interface MonthlyPoint {
 interface ActiveBorrowerRow {
   id: string
   loanId: string
+  loanCode: string
+  loanStatus: string
   name: string
   walletName: string
   lentCents: bigint
@@ -94,6 +96,13 @@ interface ActiveBorrowerRow {
   firstInstallmentDate: string | null
   lastInstallmentDate: string | null
   nextDueDate: string | null
+}
+
+interface ActiveBorrowerGroup {
+  id: string
+  name: string
+  walletName: string
+  loans: ActiveBorrowerRow[]
 }
 
 const paymentTimeZone = 'America/New_York'
@@ -206,6 +215,7 @@ function InterestTooltip({
 
 export function DashboardPage() {
   const { profile } = useAuth()
+  const canManage = profile?.role === 'admin' || profile?.role === 'gestor'
   const isAdmin = profile?.role === 'admin'
   const [wallets, setWallets] = useState<Wallet[]>([])
   const [walletFilter, setWalletFilter] = useWalletFilter(
@@ -221,6 +231,8 @@ export function DashboardPage() {
   const [borrowers, setBorrowers] = useState<DashboardBorrower[]>([])
   const [installments, setInstallments] = useState<DashboardInstallment[]>([])
   const [payments, setPayments] = useState<DashboardPayment[]>([])
+  const [selectedActiveLoanByBorrower, setSelectedActiveLoanByBorrower] =
+    useState<Record<string, string>>({})
   const [loading, setLoading] = useState(true)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
   const [generatingReport, setGeneratingReport] = useState<string | null>(null)
@@ -259,7 +271,7 @@ export function DashboardPage() {
         const { data, error } = await client
           .from('deudores')
           .select(
-            'id, cartera_id, nombre, identificacion, telefono, direccion, apartamento, ciudad, estado, codigo_postal',
+            'id, cartera_id, nombre, telefono, direccion, apartamento, ciudad, estado, codigo_postal',
           )
           .in('id', idBatch)
         if (error) throw error
@@ -276,7 +288,7 @@ export function DashboardPage() {
             const { data, error } = await client
               .from('cuotas')
               .select(
-                'prestamo_id, numero, fecha_vencimiento, capital, intereses, monto, estado',
+                'id, prestamo_id, numero, fecha_vencimiento, capital, intereses, monto, estado',
               )
               .in('prestamo_id', loanBatch)
               .order('numero')
@@ -287,7 +299,9 @@ export function DashboardPage() {
           loadAll(async (from, to) => {
             const { data, error } = await client
               .from('pagos')
-              .select('prestamo_id, monto, pagado_en')
+              .select(
+                'id, prestamo_id, cuota_id, monto, pagado_en, tipo, pago_referenciado_id',
+              )
               .in('prestamo_id', loanBatch)
               .order('pagado_en')
               .range(from, to)
@@ -453,7 +467,7 @@ export function DashboardPage() {
     const months = getMonths(12)
     const monthIndex = new Map(months.map((point, index) => [point.month, index]))
     const activeLoans = visibleData.loans.filter(
-      (loan) => loan.estado !== 'terminado',
+      (loan) => loan.estado !== 'terminado' && loan.estado !== 'incobrable',
     )
     const activeLoanIds = new Set(activeLoans.map((loan) => loan.id))
     const borrowerById = new Map(borrowers.map((borrower) => [borrower.id, borrower]))
@@ -494,7 +508,11 @@ export function DashboardPage() {
           .filter(
             (loan) =>
               loan.fecha_inicio <= monthEnd &&
-              (loan.estado !== 'terminado' || loan.fecha_fin >= monthEnd),
+              (
+                (loan.estado !== 'terminado' &&
+                  loan.estado !== 'incobrable') ||
+                loan.fecha_fin >= monthEnd
+              ),
           )
           .map((loan) => loan.deudor_id),
       )
@@ -547,10 +565,12 @@ export function DashboardPage() {
       const borrower = borrowerById.get(loan.deudor_id)
       if (!borrower) continue
       activeBorrowerIds.add(borrower.id)
-      const key = borrower.id
+      const key = loan.id
       const row = activeRows.get(key) ?? {
         id: borrower.id,
         loanId: loan.id,
+        loanCode: loan.codigo,
+        loanStatus: loan.estado,
         name: borrower.nombre,
         walletName: walletById.get(loan.cartera_id) ?? 'Cartera',
         lentCents: 0n,
@@ -567,9 +587,7 @@ export function DashboardPage() {
       }
       const lent = decimalCents(loan.monto)
       if (lent !== null) row.lentCents += lent
-      if (!row.interestRates.includes(loan.tasa_interes)) {
-        row.interestRates.push(loan.tasa_interes)
-      }
+      row.interestRates.push(loan.tasa_interes)
       for (const payment of paymentsByLoan.get(loan.id) ?? []) {
         const cents = decimalCents(payment.monto)
         if (cents !== null) {
@@ -601,6 +619,12 @@ export function DashboardPage() {
           row.lastInstallmentDate = installment.fecha_vencimiento
         }
         if (installment.estado !== 'pendiente') continue
+        if (
+          installment.fecha_vencimiento <
+          addCalendarDays(localDateKey(new Date()), -1)
+        ) {
+          row.loanStatus = 'atrasado'
+        }
         const principalCents = decimalCents(installment.capital)
         const amountCents = decimalCents(installment.monto)
         if (principalCents !== null) activeOutstandingPrincipal += principalCents
@@ -610,7 +634,6 @@ export function DashboardPage() {
           !row.nextDueDate ||
           installment.fecha_vencimiento < row.nextDueDate
         ) {
-          row.loanId = loan.id
           row.nextDueDate = installment.fecha_vencimiento
         }
       }
@@ -633,13 +656,31 @@ export function DashboardPage() {
       currentMonthInterestCents,
       overdueCount,
       activeRows: [...activeRows.values()].sort(
-        (left, right) => left.name.localeCompare(right.name),
+      (left, right) =>
+        left.name.localeCompare(right.name) ||
+        left.loanCode.localeCompare(right.loanCode),
       ),
     }
   }, [borrowers, visibleData, wallets])
 
   const currencyTick = (value: number) =>
     `$${value.toLocaleString('en-US', { maximumFractionDigits: 0 })}`
+  const activeBorrowerGroups = useMemo(() => {
+    const groups = new Map<string, ActiveBorrowerGroup>()
+    for (const loanRow of report.activeRows) {
+      const group = groups.get(loanRow.id) ?? {
+        id: loanRow.id,
+        name: loanRow.name,
+        walletName: loanRow.walletName,
+        loans: [],
+      }
+      group.loans.push(loanRow)
+      groups.set(loanRow.id, group)
+    }
+    return [...groups.values()].sort((left, right) =>
+      left.name.localeCompare(right.name),
+    )
+  }, [report.activeRows])
 
   return (
     <main className="mx-auto max-w-7xl px-4 py-8 sm:px-6 sm:py-10 lg:px-8">
@@ -914,25 +955,50 @@ export function DashboardPage() {
           <section className="mt-6 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
             <div className="border-b border-slate-200 px-4 py-5 text-center sm:px-5">
               <h2 className="text-xl font-semibold text-slate-950 sm:text-2xl">
-                Listado de clientes activos ({report.activeRows.length})
+                Clientes activos ({report.activeBorrowers})
               </h2>
               <p className="mt-2 text-sm text-slate-500">
-                Selecciona un cliente para consultar su resumen y acceder al préstamo.
+                Abre un cliente y selecciona el préstamo por su código para consultar sus cifras.
               </p>
             </div>
-            {report.activeRows.length === 0 ? (
+            {activeBorrowerGroups.length === 0 ? (
               <p className="px-5 py-8 text-sm text-slate-600">
                 No hay clientes con préstamos pendientes en esta cartera.
               </p>
             ) : (
               <ul className="divide-y divide-slate-100">
-                {report.activeRows.map((row) => (
-                  <li key={row.id} className="px-3 py-3 sm:px-5 sm:py-4">
+                {activeBorrowerGroups.map((group) => {
+                  const selectedLoanId =
+                    selectedActiveLoanByBorrower[group.id] ??
+                    group.loans[0]?.loanId ??
+                    ''
+                  const row =
+                    group.loans.find((loan) => loan.loanId === selectedLoanId) ??
+                    group.loans[0]
+                  if (!row) return null
+                  return (
+                  <li key={group.id} className="px-3 py-3 sm:px-5 sm:py-4">
                     <details className="group overflow-hidden rounded-xl border border-slate-200 bg-white">
                       <summary className="flex cursor-pointer list-none items-center justify-between gap-3 p-4 marker:hidden hover:bg-slate-50 [&::-webkit-details-marker]:hidden sm:px-5">
                         <div>
                           <span className="block text-lg font-semibold text-slate-950 sm:text-xl">
-                          {row.name}
+                            {row.name}
+                          </span>
+                          <span className="mt-1 block text-sm font-semibold text-slate-700">
+                            Préstamos: {group.loans.map((loan) => loan.loanCode).join(', ')}
+                          </span>
+                          <span className="mt-1 inline-flex flex-wrap items-center gap-2">
+                            <span
+                              className={`rounded-full px-3 py-1 text-base font-bold ${
+                                group.loans.some((loan) => loan.loanStatus === 'atrasado')
+                                  ? 'bg-amber-100 text-amber-900'
+                                  : 'bg-emerald-100 text-emerald-900'
+                              }`}
+                            >
+                              {group.loans.some((loan) => loan.loanStatus === 'atrasado')
+                                ? 'Atrasado'
+                                : 'Activo'}
+                            </span>
                           </span>
                           {isAdmin && (
                             <span className="mt-1 block text-sm text-slate-500">
@@ -954,6 +1020,27 @@ export function DashboardPage() {
                         </svg>
                       </summary>
                       <div className="border-t border-slate-200 p-3 sm:p-5">
+                        {group.loans.length > 1 && (
+                          <label className="mb-4 block max-w-sm text-sm font-medium text-slate-800">
+                            Seleccionar préstamo por código
+                            <select
+                              value={selectedLoanId}
+                              onChange={(event) =>
+                                setSelectedActiveLoanByBorrower((current) => ({
+                                  ...current,
+                                  [group.id]: event.target.value,
+                                }))
+                              }
+                              className="mt-2 min-h-11 w-full rounded-lg border border-slate-300 bg-white px-3 text-base"
+                            >
+                              {group.loans.map((loan) => (
+                                <option key={loan.loanId} value={loan.loanId}>
+                                  {loan.loanCode}
+                                </option>
+                              ))}
+                            </select>
+                          </label>
+                        )}
                         <dl className="grid gap-3 sm:grid-cols-2 lg:grid-cols-3 xl:grid-cols-4">
                           <div className="rounded-lg bg-slate-50 p-3">
                             <dt className="text-xs font-medium uppercase text-slate-500">
@@ -1049,13 +1136,13 @@ export function DashboardPage() {
                         </dl>
                         <div className="mt-4 flex flex-wrap gap-2">
                           <Link
-                            to={`${isAdmin ? '/admin' : '/cartera'}/deudores/${row.id}`}
+                            to={`${canManage ? '/admin' : '/cartera'}/deudores/${row.id}`}
                             className="inline-flex min-h-10 items-center justify-center rounded-lg border border-slate-300 px-3 text-sm font-semibold text-slate-700 hover:bg-slate-50"
                           >
                             Ver perfil del cliente
                           </Link>
                           <Link
-                            to={`${isAdmin ? '/admin' : '/cartera'}/prestamos/${row.loanId}`}
+                            to={`${canManage ? '/admin' : '/cartera'}/prestamos/${row.loanId}`}
                             className="inline-flex min-h-10 items-center justify-center rounded-lg bg-emerald-700 px-3 text-sm font-semibold text-white hover:bg-emerald-800"
                           >
                             Ver préstamo
@@ -1064,7 +1151,8 @@ export function DashboardPage() {
                       </div>
                     </details>
                   </li>
-                ))}
+                  )
+                })}
               </ul>
             )}
           </section>

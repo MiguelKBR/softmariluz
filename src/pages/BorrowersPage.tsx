@@ -7,6 +7,7 @@ import {
 } from 'react'
 import { Link } from 'react-router-dom'
 import { useAuth } from '../auth/useAuth'
+import { canManageRole, hasFullControl } from '../auth/types'
 import { useWalletFilter } from '../hooks/useWalletFilter'
 import { formatUsPhone, formatUsPhoneInput, phoneDigits } from '../lib/us-phone'
 import { supabase } from '../lib/supabase'
@@ -21,7 +22,6 @@ interface Borrower {
   id: string
   cartera_id: string
   nombre: string
-  identificacion: string | null
   email: string | null
   telefono: string | null
   direccion: string | null
@@ -31,11 +31,11 @@ interface Borrower {
   codigo_postal: string | null
   referido_por: string | null
   documento_path: string | null
+  bloqueado_prestamo: boolean
 }
 
 interface BorrowerFormValues {
   nombre: string
-  identificacion: string
   email: string
   telefono: string
   direccion: string
@@ -46,13 +46,10 @@ interface BorrowerFormValues {
   referido_por: string
 }
 
-type DuplicateBorrowerField = 'identificacion' | 'email' | 'telefono'
-
 const pageSize = 500
 
 const emptyValues: BorrowerFormValues = {
   nombre: '',
-  identificacion: '',
   email: '',
   telefono: '',
   direccion: '',
@@ -65,38 +62,6 @@ const emptyValues: BorrowerFormValues = {
 
 function optionalValue(value: string) {
   return value.trim() || null
-}
-
-function duplicateBorrowerField(error: unknown): DuplicateBorrowerField | null {
-  if (typeof error !== 'object' || error === null) return null
-
-  const details = [
-    'code' in error && typeof error.code === 'string' ? error.code : '',
-    'message' in error && typeof error.message === 'string'
-      ? error.message
-      : '',
-    'details' in error && typeof error.details === 'string'
-      ? error.details
-      : '',
-  ]
-    .join(' ')
-    .toLowerCase()
-
-  if (details.includes('deudores_cartera_identificacion_unique')) {
-    return 'identificacion'
-  }
-  if (details.includes('deudores_cartera_email_unique')) return 'email'
-  if (details.includes('deudores_cartera_telefono_unique')) return 'telefono'
-  return null
-}
-
-function isUniqueViolation(error: unknown) {
-  return (
-    typeof error === 'object' &&
-    error !== null &&
-    'code' in error &&
-    error.code === '23505'
-  )
 }
 
 function getErrorMessage(error: unknown) {
@@ -190,9 +155,11 @@ function Field({
 
 export function BorrowersPage() {
   const { profile } = useAuth()
-  const canManage = profile?.role === 'admin'
+  const canManage = canManageRole(profile?.role)
+  const canDelete = hasFullControl(profile?.role)
   const [wallets, setWallets] = useState<Wallet[]>([])
   const [borrowers, setBorrowers] = useState<Borrower[]>([])
+  const [activeLoanCodes, setActiveLoanCodes] = useState<Record<string, string[]>>({})
   const [walletFilter, setWalletFilter] = useWalletFilter(
     canManage,
     profile?.carteraId,
@@ -207,11 +174,9 @@ export function BorrowersPage() {
   const [busy, setBusy] = useState(false)
   const [errorMessage, setErrorMessage] = useState<string | null>(null)
   const [successMessage, setSuccessMessage] = useState<string | null>(null)
-  const [duplicateNotice, setDuplicateNotice] = useState<string | null>(null)
   const [deletingBorrowerId, setDeletingBorrowerId] = useState<string | null>(null)
   const [reloadCounter, setReloadCounter] = useState(0)
   const formSectionRef = useRef<HTMLElement>(null)
-  const borrowerListRef = useRef<HTMLElement>(null)
 
   useEffect(() => {
     if (!formOpen) return
@@ -235,7 +200,7 @@ export function BorrowersPage() {
     setErrorMessage(null)
     try {
       let permittedWallets: Wallet[] = []
-      if (canManage) {
+      if (canDelete) {
         const { data, error } = await supabase
           .from('carteras')
           .select('id, clave, nombre')
@@ -243,18 +208,13 @@ export function BorrowersPage() {
         if (error) throw error
         permittedWallets = data ?? []
         setWallets(permittedWallets)
-        if (
-          !permittedWallets.some((wallet) => wallet.id === walletFilter) &&
-          permittedWallets[0]
-        ) {
-          setWalletFilter(permittedWallets[0].id)
-        }
-        if (!formWalletId && permittedWallets[0]) {
-          setFormWalletId(
-            permittedWallets.find((wallet) => wallet.id === walletFilter)?.id ??
-              permittedWallets[0].id,
-          )
-        }
+        setFormWalletId((current) =>
+          permittedWallets.some((wallet) => wallet.id === current)
+            ? current
+            : permittedWallets.find((wallet) => wallet.id === walletFilter)?.id ??
+              permittedWallets[0]?.id ??
+              '',
+        )
       } else if (profile?.carteraId) {
         const { data, error } = await supabase
           .from('carteras')
@@ -272,7 +232,7 @@ export function BorrowersPage() {
         const { data, error } = await supabase
           .from('deudores')
           .select(
-            'id, cartera_id, nombre, identificacion, email, telefono, direccion, apartamento, ciudad, estado, codigo_postal, referido_por, documento_path',
+            'id, cartera_id, nombre, email, telefono, direccion, apartamento, ciudad, estado, codigo_postal, referido_por, documento_path, bloqueado_prestamo',
           )
           .order('nombre')
           .order('id')
@@ -284,6 +244,23 @@ export function BorrowersPage() {
       }
 
       setBorrowers(loadedBorrowers)
+      const loadedCodes: Record<string, string[]> = {}
+      for (let from = 0; ; from += pageSize) {
+        const { data, error } = await supabase
+          .from('prestamos')
+          .select('deudor_id, codigo')
+          .in('estado', ['activo', 'atrasado'])
+          .order('codigo')
+          .range(from, from + pageSize - 1)
+        if (error) throw error
+        const page = data ?? []
+        for (const loan of page) {
+          loadedCodes[loan.deudor_id] ??= []
+          loadedCodes[loan.deudor_id].push(loan.codigo)
+        }
+        if (page.length < pageSize) break
+      }
+      setActiveLoanCodes(loadedCodes)
     } catch (error) {
       console.error('No se pudieron cargar los deudores.', error)
       setErrorMessage(
@@ -292,11 +269,21 @@ export function BorrowersPage() {
     } finally {
       setLoading(false)
     }
-  }, [canManage, formWalletId, profile, setWalletFilter, walletFilter])
+  }, [canDelete, profile, walletFilter])
 
   useEffect(() => {
     queueMicrotask(() => void loadData())
   }, [loadData, reloadCounter])
+
+  useEffect(() => {
+    if (
+      canDelete &&
+      wallets.length > 0 &&
+      !wallets.some((wallet) => wallet.id === walletFilter)
+    ) {
+      setWalletFilter(wallets[0]!.id)
+    }
+  }, [canDelete, setWalletFilter, walletFilter, wallets])
 
   function updateValue(name: keyof BorrowerFormValues, value: string) {
     if (name === 'telefono') value = formatUsPhoneInput(value)
@@ -309,7 +296,6 @@ export function BorrowersPage() {
     setDocument(null)
     setErrorMessage(null)
     setSuccessMessage(null)
-    setDuplicateNotice(null)
     setFormOpen(true)
   }
 
@@ -318,7 +304,6 @@ export function BorrowersPage() {
     setFormWalletId(borrower.cartera_id)
     setValues({
       nombre: borrower.nombre,
-      identificacion: borrower.identificacion ?? '',
       email: borrower.email ?? '',
       telefono: formatUsPhoneInput(borrower.telefono ?? ''),
       direccion: borrower.direccion ?? '',
@@ -331,7 +316,6 @@ export function BorrowersPage() {
     setDocument(null)
     setErrorMessage(null)
     setSuccessMessage(null)
-    setDuplicateNotice(null)
     setFormOpen(true)
   }
 
@@ -361,7 +345,6 @@ export function BorrowersPage() {
     setBusy(true)
     setErrorMessage(null)
     setSuccessMessage(null)
-    setDuplicateNotice(null)
     let borrowerId = editing?.id
     let borrowerPersisted = Boolean(editing)
     let saveNotice = editing ? 'Deudor actualizado.' : 'Deudor creado.'
@@ -369,7 +352,6 @@ export function BorrowersPage() {
     const payload = {
       cartera_id: formWalletId,
       nombre: values.nombre.trim(),
-      identificacion: optionalValue(values.identificacion),
       email: optionalValue(values.email)?.toLowerCase() ?? null,
       telefono: phoneDigits(values.telefono),
       direccion: optionalValue(values.direccion),
@@ -400,6 +382,7 @@ export function BorrowersPage() {
           id: data.id,
           ...payload,
           documento_path: null,
+          bloqueado_prestamo: false,
         })
       }
 
@@ -434,7 +417,7 @@ export function BorrowersPage() {
           throw pathError
         }
 
-        if (editing?.documento_path) {
+        if (editing?.documento_path && canDelete) {
           const { error: oldDocumentError } = await supabase.storage
             .from('documentos-identidad')
             .remove([editing.documento_path])
@@ -443,6 +426,9 @@ export function BorrowersPage() {
             saveNotice =
               'El deudor se guardó, pero no se pudo retirar el documento anterior. Pide al administrador que lo revise.'
           }
+        } else if (editing?.documento_path) {
+          saveNotice =
+            'El deudor se guardó, pero el documento anterior permanece en Storage. Pide al administrador con control total que lo retire.';
         }
       }
 
@@ -453,38 +439,19 @@ export function BorrowersPage() {
       setReloadCounter((counter) => counter + 1)
     } catch (error) {
       console.error('No se pudo guardar el deudor.', error)
-      const duplicateField = duplicateBorrowerField(error)
-      const isDuplicate = duplicateField !== null || isUniqueViolation(error)
-      if (isDuplicate) {
-        setWalletFilter(formWalletId)
-        setSearch(duplicateField ? values[duplicateField] : '')
-        setDuplicateNotice(
-          'El cliente ya existe en esta cartera. Ajusté la lista y la búsqueda para mostrar el registro existente.',
-        )
-        window.requestAnimationFrame(() => {
-          borrowerListRef.current?.scrollIntoView({
-            behavior: 'smooth',
-            block: 'start',
-          })
-        })
-      }
       setErrorMessage(
-        isDuplicate
-          ? 'Ya existe un cliente en esta cartera con ese número de identificación, teléfono o correo electrónico. Verifica los datos ingresados.'
-          : borrowerPersisted && document
-            ? 'Los datos del deudor se guardaron, pero el documento no. Vuelve a intentarlo para adjuntarlo.'
-            : 'No fue posible guardar el deudor. Revisa los datos e inténtalo de nuevo.',
+        borrowerPersisted && document
+          ? 'Los datos del deudor se guardaron, pero el documento no. Vuelve a intentarlo para adjuntarlo.'
+          : `No fue posible guardar el deudor: ${getErrorMessage(error)}`,
       )
-      if (!isDuplicate && borrowerPersisted) {
-        setReloadCounter((counter) => counter + 1)
-      }
+      if (borrowerPersisted) setReloadCounter((counter) => counter + 1)
     } finally {
       setBusy(false)
     }
   }
 
   async function deleteBorrower(borrower: Borrower) {
-    if (!supabase || !canManage) return
+    if (!supabase || !canDelete) return
     const confirmed = window.confirm(
       `¿Eliminar a ${borrower.nombre}? Esta acción borrará también sus préstamos, cronogramas, pagos y prórrogas. Se conservará la auditoría y los movimientos de caja se compensarán para mantener la trazabilidad financiera. No se puede deshacer.`,
     )
@@ -533,12 +500,13 @@ export function BorrowersPage() {
 
   const filteredBorrowers = borrowers.filter((borrower) => {
     const matchesWallet =
-      !canManage || !walletFilter || borrower.cartera_id === walletFilter
+      canDelete
+        ? !walletFilter || borrower.cartera_id === walletFilter
+        : borrower.cartera_id === profile?.carteraId
     const normalizedSearch = search.trim().toLocaleLowerCase()
     const matchesSearch =
       !normalizedSearch ||
       borrower.nombre.toLocaleLowerCase().includes(normalizedSearch) ||
-      (borrower.identificacion ?? '').toLocaleLowerCase().includes(normalizedSearch) ||
       formatUsPhone(borrower.telefono)
         .toLocaleLowerCase()
         .includes(normalizedSearch) ||
@@ -546,6 +514,22 @@ export function BorrowersPage() {
         phoneDigits(borrower.telefono ?? '').includes(phoneDigits(search))) ||
       (borrower.email ?? '').toLocaleLowerCase().includes(normalizedSearch)
     return matchesWallet && matchesSearch
+  })
+  const duplicateContactWarning = borrowers.some((borrower) => {
+    if (
+      borrower.cartera_id !== formWalletId ||
+      borrower.id === editing?.id
+    ) {
+      return false
+    }
+    const samePhone =
+      phoneDigits(values.telefono).length === 10 &&
+      phoneDigits(borrower.telefono ?? '') === phoneDigits(values.telefono)
+    const email = values.email.trim().toLocaleLowerCase()
+    const sameEmail =
+      email.length > 0 &&
+      (borrower.email ?? '').trim().toLocaleLowerCase() === email
+    return samePhone || sameEmail
   })
 
   return (
@@ -558,7 +542,7 @@ export function BorrowersPage() {
           </h1>
           <p className="mt-2 text-sm leading-6 text-slate-600">
             {canManage
-              ? 'Administra los perfiles de deudores y sus documentos privados.'
+              ? 'Administra los perfiles de deudores y su información personal.'
               : 'Consulta los deudores asignados a tu cartera.'}
           </p>
         </div>
@@ -644,16 +628,11 @@ export function BorrowersPage() {
                 autoComplete="name"
               />
               <Field
-                label="Identificación (opcional)"
-                name="identificacion"
-                value={values.identificacion}
-                onChange={updateValue}
-              />
-              <Field
-                label="Correo electrónico (opcional)"
+                label="Correo electrónico"
                 name="email"
                 value={values.email}
                 onChange={updateValue}
+                required
                 type="email"
                 autoComplete="email"
               />
@@ -667,7 +646,7 @@ export function BorrowersPage() {
                 autoComplete="tel"
                 maxLength={14}
                 pattern="\(\d{3}\) \d{3}-\d{4}"
-                placeholder="(415) 555-0123"
+                placeholder="(999) 999-9999"
               />
               <Field
                 label="Dirección"
@@ -732,12 +711,13 @@ export function BorrowersPage() {
                 deseas reemplazarlo.
               </p>
             )}
-            {duplicateNotice && (
+            {duplicateContactWarning && (
               <p
                 role="status"
                 className="mt-5 rounded-lg border border-amber-200 bg-amber-50 px-4 py-3 text-sm text-amber-950"
               >
-                {duplicateNotice}
+                Ya existe un cliente en esta cartera con ese teléfono o correo.
+                Puedes continuar si se trata de otra persona.
               </p>
             )}
             {errorMessage && (
@@ -787,7 +767,7 @@ export function BorrowersPage() {
 
       <div className="mt-6 flex flex-col gap-3 sm:flex-row sm:items-end">
         <label className="block flex-1 text-sm font-medium text-slate-800">
-          Buscar por nombre, identificación, teléfono o correo
+          Buscar por nombre, teléfono o correo
           <input
             type="search"
             value={search}
@@ -799,7 +779,6 @@ export function BorrowersPage() {
       </div>
 
       <section
-        ref={borrowerListRef}
         className="mt-5 scroll-mt-5 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm"
       >
         <div className="border-b border-slate-200 px-4 py-4 sm:px-5">
@@ -834,8 +813,23 @@ export function BorrowersPage() {
                         {wallets.find((wallet) => wallet.id === borrower.cartera_id)?.nombre ?? 'Cartera'}
                       </p>
                     )}
+                    {borrower.bloqueado_prestamo && (
+                      <p className="mt-2 text-sm font-semibold text-red-700">
+                        ★ No se le puede prestar: crédito incobrable
+                      </p>
+                    )}
                   </div>
-                  <div className="flex flex-wrap gap-2">
+                  <div className="flex flex-wrap items-center gap-2">
+                    {(activeLoanCodes[borrower.id] ?? []).length > 0 && (
+                      <>
+                        <span className="rounded-full bg-emerald-50 px-3 py-1 text-sm font-semibold text-emerald-800">
+                          {(activeLoanCodes[borrower.id] ?? []).join(', ')}
+                        </span>
+                        <span className="rounded-full bg-emerald-100 px-3 py-1 text-base font-bold text-emerald-900">
+                          Activo
+                        </span>
+                      </>
+                    )}
                     <Link
                       to={`${canManage ? '/admin' : '/cartera'}/deudores/${borrower.id}`}
                       className="inline-flex min-h-10 items-center rounded-lg border border-slate-300 px-3 text-sm font-semibold text-slate-700 hover:bg-slate-50"
@@ -843,14 +837,16 @@ export function BorrowersPage() {
                       Ver perfil
                     </Link>
                     {canManage && (
+                      <button
+                        type="button"
+                        onClick={() => beginEdit(borrower)}
+                        className="min-h-10 rounded-lg border border-slate-300 px-3 text-sm font-semibold text-slate-700 hover:bg-slate-50"
+                      >
+                        Editar
+                      </button>
+                    )}
+                    {canDelete && (
                       <>
-                        <button
-                          type="button"
-                          onClick={() => beginEdit(borrower)}
-                          className="min-h-10 rounded-lg border border-slate-300 px-3 text-sm font-semibold text-slate-700 hover:bg-slate-50"
-                        >
-                          Editar
-                        </button>
                         <button
                           type="button"
                           disabled={deletingBorrowerId === borrower.id}
@@ -866,14 +862,6 @@ export function BorrowersPage() {
                   </div>
                 </div>
                 <dl className="grid gap-3 rounded-xl bg-slate-50 p-3 text-sm sm:grid-cols-2 lg:grid-cols-3">
-                  <div>
-                    <dt className="text-xs font-medium uppercase text-slate-500">
-                      Identificación
-                    </dt>
-                    <dd className="mt-1 break-words text-slate-900">
-                      {borrower.identificacion || 'No registrada'}
-                    </dd>
-                  </div>
                   <div>
                     <dt className="text-xs font-medium uppercase text-slate-500">
                       Teléfono
@@ -896,6 +884,16 @@ export function BorrowersPage() {
                     </dt>
                     <dd className="mt-1 text-slate-900">
                       {[borrower.ciudad, borrower.estado].filter(Boolean).join(', ') || 'Sin ubicación'}
+                    </dd>
+                  </div>
+                  <div className="sm:col-span-2 lg:col-span-3">
+                    <dt className="text-xs font-medium uppercase text-slate-500">
+                      Dirección
+                    </dt>
+                    <dd className="mt-1 break-words text-slate-900">
+                      {[borrower.direccion, borrower.apartamento, borrower.ciudad, borrower.estado, borrower.codigo_postal]
+                        .filter(Boolean)
+                        .join(', ') || 'Sin dirección'}
                     </dd>
                   </div>
                 </dl>

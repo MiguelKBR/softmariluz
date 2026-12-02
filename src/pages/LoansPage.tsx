@@ -1,4 +1,5 @@
 import {
+  Fragment,
   useCallback,
   useEffect,
   useMemo,
@@ -8,6 +9,7 @@ import {
 } from 'react'
 import { Link, useParams, useSearchParams } from 'react-router-dom'
 import { useAuth } from '../auth/useAuth'
+import { canManageRole, hasFullControl } from '../auth/types'
 import { useWalletFilter } from '../hooks/useWalletFilter'
 import {
   addCalendarDays,
@@ -36,8 +38,8 @@ interface BorrowerOption {
   id: string
   cartera_id: string
   nombre: string
-  identificacion: string | null
   telefono: string | null
+  bloqueado_prestamo: boolean
 }
 
 interface RefinanceCandidate {
@@ -145,6 +147,7 @@ const stateLabels: Record<string, string> = {
   activo: 'Activo',
   atrasado: 'Atrasado',
   terminado: 'Terminado',
+  incobrable: 'Crédito incobrable',
 }
 
 function formatNumericAmount(value: number) {
@@ -228,7 +231,8 @@ function currentPaymentZoneDate() {
 
 export function LoansPage() {
   const { profile } = useAuth()
-  const canManage = profile?.role === 'admin'
+  const canManage = canManageRole(profile?.role)
+  const canDelete = hasFullControl(profile?.role)
   const { prestamoId } = useParams()
   const isLoanDetail = Boolean(prestamoId)
   const [searchParams] = useSearchParams()
@@ -244,7 +248,7 @@ export function LoansPage() {
   const [detailBorrower, setDetailBorrower] =
     useState<LoanDetailBorrower | null>(null)
   const [filterWalletId, setFilterWalletId] = useWalletFilter(
-    canManage,
+    canDelete,
     profile?.carteraId,
   )
   const [formWalletId, setFormWalletId] = useState('')
@@ -286,7 +290,9 @@ export function LoansPage() {
     null,
   )
   const [deletingLoanId, setDeletingLoanId] = useState<string | null>(null)
-  const [cleaningOrphanLoans, setCleaningOrphanLoans] = useState(false)
+  const [markingIncobrableId, setMarkingIncobrableId] = useState<string | null>(
+    null,
+  )
   const [generatingClientPdf, setGeneratingClientPdf] = useState(false)
   const [pdfError, setPdfError] = useState<string | null>(null)
   const [sendingStatementEmail, setSendingStatementEmail] = useState(false)
@@ -446,7 +452,7 @@ export function LoansPage() {
           .select('id, codigo')
           .eq('cartera_id', formWalletId)
           .eq('deudor_id', borrowerId)
-          .neq('estado', 'terminado')
+          .in('estado', ['activo', 'atrasado'])
         if (activeLoansError) throw activeLoansError
         if (activeLoans.length === 0) return
 
@@ -574,7 +580,7 @@ export function LoansPage() {
     if (prestamoId) setDetailBorrower(null)
     try {
       let permittedWallets: Wallet[] = []
-      if (canManage) {
+      if (canDelete) {
         const { data, error } = await supabase
           .from('carteras')
           .select('id, clave, nombre')
@@ -588,9 +594,6 @@ export function LoansPage() {
           !permittedWallets.some((wallet) => wallet.id === filterWalletId)
         ) {
           setFilterWalletId(permittedWallets[0].id)
-        }
-        if (permittedWallets[0]) {
-          setFormWalletId((current) => current || permittedWallets[0].id)
         }
       } else if (profile?.carteraId) {
         const { data, error } = await supabase
@@ -606,7 +609,7 @@ export function LoansPage() {
 
       const { data: borrowerData, error: borrowerError } = await supabase
         .from('deudores')
-        .select('id, cartera_id, nombre, identificacion, telefono')
+        .select('id, cartera_id, nombre, telefono, bloqueado_prestamo')
         .order('nombre')
         .limit(500)
       if (borrowerError) throw borrowerError
@@ -634,10 +637,14 @@ export function LoansPage() {
       if (prestamoId) {
         query = query.eq('id', prestamoId)
       } else {
-        query = query.neq('estado', 'terminado')
+        query = query.in('estado', ['activo', 'atrasado'])
       }
-      if (!prestamoId && filterWalletId) {
-        query = query.eq('cartera_id', filterWalletId)
+      const selectedWalletId = canDelete
+        ? permittedWallets.find((wallet) => wallet.id === filterWalletId)?.id ??
+          permittedWallets[0]?.id
+        : profile?.carteraId
+      if (!prestamoId && selectedWalletId) {
+        query = query.eq('cartera_id', selectedWalletId)
       }
       const { data: loanData, error: loanError } = await query
       if (loanError) throw loanError
@@ -651,7 +658,7 @@ export function LoansPage() {
             supabase
               .from('deudores')
               .select(
-                'nombre, identificacion, email, telefono, direccion, apartamento, ciudad, estado, codigo_postal',
+                'nombre, email, telefono, direccion, apartamento, ciudad, estado, codigo_postal',
               )
               .eq('id', selectedLoan.deudor_id)
               .maybeSingle(),
@@ -695,7 +702,7 @@ export function LoansPage() {
       setLoading(false)
     }
   }, [
-    canManage,
+    canDelete,
     filterWalletId,
     prestamoId,
     profile,
@@ -847,7 +854,7 @@ export function LoansPage() {
         supabase
           .from('deudores')
           .select(
-            'nombre, identificacion, email, telefono, direccion, apartamento, ciudad, estado, codigo_postal',
+            'nombre, email, telefono, direccion, apartamento, ciudad, estado, codigo_postal',
           )
           .eq('id', loan.deudor_id)
           .maybeSingle(),
@@ -891,6 +898,7 @@ export function LoansPage() {
       const query = borrowerSearch.trim().toLocaleLowerCase()
       return borrowers.filter(
         (borrower) =>
+          !borrower.bloqueado_prestamo &&
           (!formWalletId || borrower.cartera_id === formWalletId) &&
           (!query ||
             borrower.nombre.toLocaleLowerCase().includes(query) ||
@@ -965,7 +973,7 @@ export function LoansPage() {
   ) {
     event.preventDefault()
     if (!supabase || !canManage) {
-      setPaymentError('Solo el administrador puede registrar pagos o hacer modificaciones.')
+      setPaymentError('No tienes permiso para registrar pagos o hacer modificaciones.')
       return
     }
     if (action.kind === 'register' && !zellePaymentConfirmed) {
@@ -995,9 +1003,23 @@ export function LoansPage() {
       setPaymentAction(null)
       setPaymentNotes('')
       setZellePaymentConfirmed(false)
+      const registeredLoan =
+        action.kind === 'register'
+          ? loans.find((candidate) => candidate.id === action.loanId)
+          : undefined
+      const registeredInstallment =
+        action.kind === 'register'
+          ? installmentsByLoan[action.loanId]?.find(
+              (installment) => installment.id === action.installmentId,
+            )
+          : undefined
+      const paymentSummary =
+        registeredLoan && registeredInstallment
+          ? `Pago registrado para el préstamo: ${registeredLoan.codigo}, ${borrowerNames.get(registeredLoan.deudor_id) ?? 'cliente'}, cuota ${registeredInstallment.numero}.`
+          : 'El pago se registró correctamente.'
       setPaymentSuccess(
         action.kind === 'register'
-          ? 'El pago se registró correctamente.'
+          ? paymentSummary
           : 'La modificación quedó registrada como ajuste.',
       )
       setReloadCounter((counter) => counter + 1)
@@ -1012,7 +1034,7 @@ export function LoansPage() {
           try {
             const email = await emailStatementAfterPayment(loan)
             setPaymentSuccess(
-              `El pago se registró correctamente y se envió el extracto actualizado a ${email}.`,
+              `${paymentSummary} Se envió el extracto actualizado a ${email}.`,
             )
           } catch (emailError) {
             console.error(
@@ -1042,7 +1064,7 @@ export function LoansPage() {
   }
 
   async function deleteLoan(loan: LoanRecord) {
-    if (!supabase || !canManage) return
+    if (!supabase || !canDelete) return
     const borrowerName = borrowerNames.get(loan.deudor_id) ?? 'este deudor'
     const confirmed = window.confirm(
       `¿Eliminar el préstamo de ${borrowerName} por ${formatNumericAmount(loan.monto)}? Se borrarán también sus cuotas, pagos y prórrogas. La auditoría se conservará y los movimientos de caja se compensarán para mantener la trazabilidad financiera. No se puede deshacer.`,
@@ -1070,34 +1092,34 @@ export function LoansPage() {
     }
   }
 
-  async function cleanupOrphanLoans() {
+  async function markLoanUncollectible(loan: LoanRecord) {
     if (!supabase || !canManage) return
     const confirmed = window.confirm(
-      'Se eliminarán permanentemente los préstamos de prueba que ya no tengan un cliente asociado, junto con sus cuotas, pagos y prórrogas. La auditoría se conservará y los movimientos de caja se compensarán para mantener la trazabilidad financiera. ¿Continuar?',
+      `¿Cerrar el préstamo ${loan.codigo} como crédito incobrable? El cliente quedará bloqueado para nuevos préstamos en esta cartera.`,
     )
     if (!confirmed) return
 
-    setCleaningOrphanLoans(true)
+    setMarkingIncobrableId(loan.id)
     setErrorMessage(null)
     setSuccessMessage(null)
     try {
-      const { data: deletedCount, error } = await supabase.rpc(
-        'eliminar_prestamos_huerfanos_pruebas',
-      )
+      const { error } = await supabase.rpc('marcar_prestamo_incobrable', {
+        p_prestamo_id: loan.id,
+      })
       if (error) throw error
       setSuccessMessage(
-        deletedCount === 0
-          ? 'No se encontraron préstamos huérfanos.'
-          : `Se eliminaron ${deletedCount} préstamos huérfanos y sus datos relacionados.`,
+        `El préstamo ${loan.codigo} se cerró como crédito incobrable y el cliente quedó bloqueado para nuevos préstamos.`,
       )
       setReloadCounter((counter) => counter + 1)
     } catch (error) {
-      console.error('No se pudieron eliminar los préstamos huérfanos.', error)
+      console.error('No se pudo cerrar el préstamo como incobrable.', error)
       setErrorMessage(
-        'No fue posible limpiar los préstamos huérfanos. Verifica que la migración de limpieza esté aplicada.',
+        error instanceof Error
+          ? error.message
+          : 'No fue posible marcar el préstamo como incobrable.',
       )
     } finally {
-      setCleaningOrphanLoans(false)
+      setMarkingIncobrableId(null)
     }
   }
 
@@ -1318,8 +1340,8 @@ export function LoansPage() {
     (loan) =>
       (isLoanDetail
         ? loan.id === prestamoId
-        : loan.estado !== 'terminado' &&
-          (!filterWalletId || loan.cartera_id === filterWalletId)),
+        :         loan.estado !== 'terminado' &&
+          (!canDelete || !filterWalletId || loan.cartera_id === filterWalletId)),
   )
   const selectedRefinanceLoan = activeRefinanceLoans.find(
     (loan) => loan.id === refinanceLoanId,
@@ -1375,7 +1397,13 @@ export function LoansPage() {
           <button
             type="button"
             onClick={() => {
-              setFormOpen((open) => !open)
+              const nextOpen = !formOpen
+              setFormOpen(nextOpen)
+              if (nextOpen && canDelete) {
+                setFormWalletId(
+                  filterWalletId || wallets[0]?.id || '',
+                )
+              }
               setErrorMessage(null)
               setSuccessMessage(null)
             }}
@@ -1404,9 +1432,7 @@ export function LoansPage() {
                 <p className="text-slate-700">Consultando saldo de caja…</p>
               ) : cashAvailability.status === 'unconfigured' ? (
                 <p className="text-amber-900">
-                  El control financiero aún no se ha iniciado. Puedes crear
-                  préstamos para hacer pruebas; sus desembolsos previos no se
-                  incluirán en el saldo cuando inicies el control.{' '}
+                  El control financiero aún no se ha iniciado.{' '}
                   <Link
                     to="/admin/control-financiero"
                     className="font-semibold underline underline-offset-2"
@@ -1858,25 +1884,6 @@ export function LoansPage() {
         </label>
       )}
 
-      {!isLoanDetail && canManage && !loading && visibleLoans.length === 0 && (
-        <div className="mt-5 rounded-xl border border-amber-200 bg-amber-50 p-4 sm:flex sm:items-center sm:justify-between sm:gap-4">
-          <p className="text-sm leading-6 text-amber-950">
-            ¿Borraste clientes durante las pruebas y quedaron préstamos sin
-            cliente asociado? Puedes limpiar esos registros huérfanos aquí.
-          </p>
-          <button
-            type="button"
-            disabled={cleaningOrphanLoans}
-            onClick={() => void cleanupOrphanLoans()}
-            className="mt-3 min-h-11 shrink-0 rounded-lg border border-amber-700 px-4 py-2 text-sm font-semibold text-amber-950 hover:bg-amber-100 disabled:cursor-wait disabled:opacity-60 sm:mt-0"
-          >
-            {cleaningOrphanLoans
-              ? 'Limpiando…'
-              : 'Limpiar préstamos huérfanos'}
-          </button>
-        </div>
-      )}
-
       <section className="mt-6 overflow-hidden rounded-2xl border border-slate-200 bg-white shadow-sm">
         <div className="border-b border-slate-200 px-4 py-4 sm:px-5">
           <h2 className="font-semibold text-slate-950">
@@ -1987,9 +1994,7 @@ export function LoansPage() {
                       />
                     </label>
                     <p className="mt-2 text-xs leading-5 text-slate-600">
-                      La fecha y hora se registrarán al confirmar, guardadas en
-                      UTC y mostradas en {paymentTimeZone}. El usuario
-                      autenticado queda asociado al registro.
+                      La fecha y hora se registrarán al confirmar.
                     </p>
                     {paymentError && (
                       <p
@@ -2052,6 +2057,23 @@ export function LoansPage() {
                   )
                   .map((payment) => payment.pago_referenciado_id),
               )
+              const interestPaymentsByInstallment = new Map<
+                string,
+                PaymentRecord[]
+              >()
+              for (const payment of payments ?? []) {
+                if (
+                  payment.tipo !== 'solo_intereses' ||
+                  !payment.cuota_id ||
+                  reversedPaymentIds.has(payment.id)
+                ) {
+                  continue
+                }
+                const events =
+                  interestPaymentsByInstallment.get(payment.cuota_id) ?? []
+                events.push(payment)
+                interestPaymentsByInstallment.set(payment.cuota_id, events)
+              }
               const paidInterestTotal =
                 payments?.reduce<bigint | null>((total, payment) => {
                   if (
@@ -2085,8 +2107,13 @@ export function LoansPage() {
                 (installment) =>
                   installment.fecha_vencimiento < overdueAfterGraceDate,
               ).length
+              const writeOffEligibleCount = pendingInstallments.filter(
+                (installment) => installment.fecha_vencimiento < today,
+              ).length
               const loanStatus =
-                loan.estado === 'terminado'
+                loan.estado === 'incobrable'
+                  ? 'incobrable'
+                  : loan.estado === 'terminado'
                   ? 'terminado'
                   : overdueCount > 0
                     ? 'atrasado'
@@ -2096,18 +2123,16 @@ export function LoansPage() {
                   <div className="flex flex-col gap-4">
                     <div className="flex flex-col gap-3 sm:flex-row sm:items-start sm:justify-between">
                       <div className="min-w-0">
-                        {isLoanDetail && (
-                          <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-emerald-800">
-                            Préstamo {loan.codigo}
-                          </p>
-                        )}
+                        <p className="mb-1 text-xs font-semibold uppercase tracking-wide text-emerald-800">
+                        Préstamo {loan.codigo}
+                        </p>
                         <Link
                           to={`${canManage ? '/admin' : '/cartera'}/deudores/${loan.deudor_id}`}
                           className="font-semibold text-slate-950 underline decoration-slate-300 underline-offset-4 hover:text-emerald-800"
                         >
                           {borrowerNames.get(loan.deudor_id) ?? 'Deudor'}
                         </Link>
-                        {canManage && (
+                        {canDelete && (
                           <p className="mt-1 text-sm text-slate-500">
                             {walletNames.get(loan.cartera_id) ?? 'Cartera'}
                           </p>
@@ -2116,7 +2141,9 @@ export function LoansPage() {
                       <div className="flex flex-wrap items-center gap-2">
                         <span
                           className={`rounded-full px-3 py-1 text-xs font-semibold ${
-                            loanStatus === 'terminado'
+                            loanStatus === 'incobrable'
+                              ? 'bg-red-100 text-red-800'
+                              : loanStatus === 'terminado'
                               ? 'bg-slate-100 text-slate-700'
                               : loanStatus === 'atrasado'
                                 ? 'bg-amber-100 text-amber-800'
@@ -2125,6 +2152,23 @@ export function LoansPage() {
                         >
                           {stateLabels[loanStatus] ?? loanStatus}
                         </span>
+                        {isLoanDetail &&
+                          canManage &&
+                          loan.estado !== 'terminado' &&
+                          loan.estado !== 'incobrable' &&
+                          writeOffEligibleCount >= 3 &&
+                          loan.fecha_fin < today && (
+                            <button
+                              type="button"
+                              disabled={markingIncobrableId === loan.id}
+                              onClick={() => void markLoanUncollectible(loan)}
+                              className="inline-flex min-h-10 items-center justify-center rounded-lg border border-red-300 bg-red-50 px-3 text-center text-sm font-semibold text-red-800 hover:bg-red-100 disabled:cursor-wait disabled:opacity-60"
+                            >
+                              {markingIncobrableId === loan.id
+                                ? 'Cerrando crédito…'
+                                : 'Crédito incobrable'}
+                            </button>
+                          )}
                         {isLoanDetail && loan.estado !== 'terminado' && (
                           <button
                             type="button"
@@ -2172,7 +2216,7 @@ export function LoansPage() {
                             Ver detalle y cronograma
                           </Link>
                         )}
-                        {canManage && (
+                        {canDelete && (
                           <button
                             type="button"
                             disabled={deletingLoanId === loan.id}
@@ -2377,6 +2421,9 @@ export function LoansPage() {
                           <div className="space-y-3 md:hidden">
                             {installments.map((installment) => {
                               const paid = installment.estado === 'pagada'
+                              const interestPayments =
+                                interestPaymentsByInstallment.get(installment.id) ??
+                                []
                               const overdue =
                                 !paid &&
                                 installment.fecha_vencimiento <
@@ -2399,17 +2446,23 @@ export function LoansPage() {
                                       Cuota {installment.numero}
                                     </h3>
                                     <span
-                                      className={`text-sm ${
-                                        overdue
-                                          ? 'font-semibold text-red-700'
-                                          : 'text-slate-600'
+                                      className={`rounded-full px-2 py-1 text-sm font-semibold ${
+                                        paid
+                                          ? 'bg-slate-100 text-slate-600'
+                                          : interestPayments.length > 0
+                                            ? 'bg-amber-100 text-amber-900'
+                                            : overdue
+                                              ? 'bg-red-100 text-red-800'
+                                              : 'bg-slate-100 text-slate-700'
                                       }`}
                                     >
                                       {paid
                                         ? 'Pagada'
-                                        : overdue
-                                          ? 'Vencida'
-                                          : 'Pendiente'}
+                                        : interestPayments.length > 0
+                                          ? 'Pagado solo intereses'
+                                          : overdue
+                                            ? 'Vencida'
+                                            : 'Pendiente'}
                                     </span>
                                   </div>
                                   <dl className="mt-3 grid grid-cols-2 gap-3 text-sm">
@@ -2446,7 +2499,22 @@ export function LoansPage() {
                                       </dd>
                                     </div>
                                   </dl>
-                                  {canManage && isNext && (
+                                  {interestPayments.map((payment) => (
+                                    <p
+                                      key={payment.id}
+                                      className="mt-3 rounded-lg border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-950"
+                                    >
+                                      Interés recibido · Cuota {installment.numero}:{' '}
+                                      <strong>{formatNumericAmount(payment.monto)}</strong>
+                                      <span className="mt-1 block text-xs text-amber-800">
+                                        {formattedTimestamp(payment.pagado_en)}. La cuota permanece pendiente y conserva su valor.
+                                      </span>
+                                    </p>
+                                  ))}
+                                  {canManage &&
+                                    loan.estado !== 'terminado' &&
+                                    loan.estado !== 'incobrable' &&
+                                    isNext && (
                                     <div className="mt-3 grid gap-2">
                                       <button
                                         type="button"
@@ -2489,7 +2557,7 @@ export function LoansPage() {
                           </div>
 
                           <div className="hidden overflow-x-auto rounded-lg border border-slate-200 md:block">
-                            <table className="w-full min-w-[760px] text-left text-sm">
+                            <table className="w-full min-w-[760px] text-center text-sm">
                               <thead className="bg-slate-100 text-xs uppercase text-slate-600">
                                 <tr>
                                   <th className="px-3 py-2">Cuota</th>
@@ -2506,6 +2574,9 @@ export function LoansPage() {
                               <tbody className="divide-y divide-slate-100">
                                 {installments.map((installment) => {
                                   const paid = installment.estado === 'pagada'
+                                  const interestPayments =
+                                    interestPaymentsByInstallment.get(installment.id) ??
+                                    []
                                   const overdue =
                                     !paid &&
                                     installment.fecha_vencimiento <
@@ -2513,9 +2584,15 @@ export function LoansPage() {
                                   const isNext =
                                     firstPendingInstallment?.id === installment.id
                                   return (
+                                    <Fragment key={installment.id}>
                                     <tr
-                                      key={installment.id}
-                                      className={paid ? 'bg-slate-50 text-slate-500' : ''}
+                                      className={
+                                        paid
+                                          ? 'bg-slate-50 text-slate-500'
+                                          : interestPayments.length > 0
+                                            ? 'bg-amber-50'
+                                            : ''
+                                      }
                                     >
                                       <td className="px-3 py-2">
                                         <span className={paid ? 'line-through' : ''}>
@@ -2544,14 +2621,18 @@ export function LoansPage() {
                                         >
                                           {paid
                                             ? 'Pagada'
-                                            : overdue
-                                              ? 'Vencida'
-                                              : 'Pendiente'}
+                                            : interestPayments.length > 0
+                                              ? 'Pagado solo intereses'
+                                              : overdue
+                                                ? 'Vencida'
+                                                : 'Pendiente'}
                                         </span>
                                       </td>
                                       {canManage && (
                                         <td className="px-3 py-2">
-                                          {isNext && (
+                                          {isNext &&
+                                            loan.estado !== 'terminado' &&
+                                            loan.estado !== 'incobrable' && (
                                             <div className="flex flex-col gap-2">
                                               <button
                                                 type="button"
@@ -2587,6 +2668,22 @@ export function LoansPage() {
                                         </td>
                                       )}
                                     </tr>
+                                    {interestPayments.map((payment) => (
+                                      <tr
+                                        key={payment.id}
+                                        className="bg-amber-50 text-amber-950"
+                                      >
+                                        <td
+                                          colSpan={canManage ? 7 : 6}
+                                          className="px-3 py-2"
+                                        >
+                                          Interés pagado · Cuota {installment.numero} ·{' '}
+                                          {formatNumericAmount(payment.monto)} ·{' '}
+                                          {formattedTimestamp(payment.pagado_en)}
+                                        </td>
+                                      </tr>
+                                    ))}
+                                    </Fragment>
                                   )
                                 })}
                               </tbody>
@@ -2661,6 +2758,7 @@ export function LoansPage() {
                                   : paymentTypeLabel(payment.tipo)
                                 const canReverse =
                                   canManage &&
+                                  (canDelete || loan.estado !== 'terminado') &&
                                   payment.id === payments[0]?.id &&
                                   payment.tipo !== 'ajuste' &&
                                   !isReversed
