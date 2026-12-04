@@ -25,6 +25,7 @@ import {
   createClientLoanPdfBlob,
   generateClientLoanPdf,
   type PdfBorrower,
+  type PdfPayment,
 } from '../lib/pdf-reports'
 import { supabase } from '../lib/supabase'
 
@@ -248,7 +249,7 @@ export function LoansPage() {
   const [detailBorrower, setDetailBorrower] =
     useState<LoanDetailBorrower | null>(null)
   const [filterWalletId, setFilterWalletId] = useWalletFilter(
-    canDelete,
+    canManage,
     profile?.carteraId,
   )
   const [formWalletId, setFormWalletId] = useState('')
@@ -580,7 +581,7 @@ export function LoansPage() {
     if (prestamoId) setDetailBorrower(null)
     try {
       let permittedWallets: Wallet[] = []
-      if (canDelete) {
+      if (canManage) {
         const { data, error } = await supabase
           .from('carteras')
           .select('id, clave, nombre')
@@ -639,7 +640,7 @@ export function LoansPage() {
       } else {
         query = query.in('estado', ['activo', 'atrasado'])
       }
-      const selectedWalletId = canDelete
+      const selectedWalletId = canManage
         ? permittedWallets.find((wallet) => wallet.id === filterWalletId)?.id ??
           permittedWallets[0]?.id
         : profile?.carteraId
@@ -702,7 +703,7 @@ export function LoansPage() {
       setLoading(false)
     }
   }, [
-    canDelete,
+    canManage,
     filterWalletId,
     prestamoId,
     profile,
@@ -733,11 +734,14 @@ export function LoansPage() {
           prestamo_id: loan.id,
         })),
         payments.map((payment) => ({
+          id: payment.id,
           prestamo_id: loan.id,
+          cuota_id: payment.cuota_id,
+          pago_referenciado_id: payment.pago_referenciado_id,
           monto: payment.monto,
           pagado_en: payment.pagado_en,
-          notas: payment.notas,
-        })),
+          tipo: payment.tipo,
+        })) satisfies PdfPayment[],
       )
     } catch (error) {
       console.error('No se pudo generar el estado de cuenta del préstamo.', error)
@@ -811,11 +815,14 @@ export function LoansPage() {
         prestamo_id: loan.id,
       })),
       payments.map((payment) => ({
+        id: payment.id,
         prestamo_id: loan.id,
+        cuota_id: payment.cuota_id,
+        pago_referenciado_id: payment.pago_referenciado_id,
         monto: payment.monto,
         pagado_en: payment.pagado_en,
-        notas: payment.notas,
-      })),
+        tipo: payment.tipo,
+      })) satisfies PdfPayment[],
     )
     const { error } = await supabase.functions.invoke(
       'send-loan-statement',
@@ -1341,7 +1348,7 @@ export function LoansPage() {
       (isLoanDetail
         ? loan.id === prestamoId
         :         loan.estado !== 'terminado' &&
-          (!canDelete || !filterWalletId || loan.cartera_id === filterWalletId)),
+          (!canManage || !filterWalletId || loan.cartera_id === filterWalletId)),
   )
   const selectedRefinanceLoan = activeRefinanceLoans.find(
     (loan) => loan.id === refinanceLoanId,
@@ -1399,7 +1406,7 @@ export function LoansPage() {
             onClick={() => {
               const nextOpen = !formOpen
               setFormOpen(nextOpen)
-              if (nextOpen && canDelete) {
+              if (nextOpen && canManage) {
                 setFormWalletId(
                   filterWalletId || wallets[0]?.id || '',
                 )
@@ -2132,7 +2139,7 @@ export function LoansPage() {
                         >
                           {borrowerNames.get(loan.deudor_id) ?? 'Deudor'}
                         </Link>
-                        {canDelete && (
+                        {canManage && (
                           <p className="mt-1 text-sm text-slate-500">
                             {walletNames.get(loan.cartera_id) ?? 'Cartera'}
                           </p>
@@ -2169,7 +2176,7 @@ export function LoansPage() {
                                 : 'Crédito incobrable'}
                             </button>
                           )}
-                        {isLoanDetail && loan.estado !== 'terminado' && (
+                        {isLoanDetail && (
                           <button
                             type="button"
                             onClick={() => void downloadClientStatement(loan)}

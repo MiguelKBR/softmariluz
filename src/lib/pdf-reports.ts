@@ -115,10 +115,12 @@ function generatedAtLabel() {
   }).format(new Date())
 }
 
-function dateTimeLabel(timestamp: string) {
+function shortDateTimeLabel(timestamp: string) {
   return new Intl.DateTimeFormat('es-US', {
-    dateStyle: 'short',
-    timeStyle: 'short',
+    day: 'numeric',
+    month: 'short',
+    hour: 'numeric',
+    minute: '2-digit',
     timeZone: paymentTimeZone,
   }).format(new Date(timestamp))
 }
@@ -415,21 +417,17 @@ async function buildClientLoanPdf(
       money(cents(item.intereses)),
       money(cents(item.monto)),
       money(item.estado === 'pendiente' ? cents(item.monto) : 0n),
-      item.estado === 'pagada'
-        ? 'Pagada'
-        : interestPayments.length > 0
-          ? 'Pagado solo intereses'
-          : 'Pendiente',
+      item.estado === 'pagada' ? 'Pagada' : 'Pendiente',
     ])
     for (const payment of interestPayments) {
       scheduleRows.push([
-        `Interés pagado · Cuota ${whole(item.numero)}`,
-        dateTimeLabel(payment.pagado_en),
+        `Int-${whole(item.numero)}`,
+        shortDateTimeLabel(payment.pagado_en),
         '',
         money(cents(payment.monto)),
         '',
         '',
-        'Prórroga; no abona a cuota',
+        'Pagado solo intereses',
       ])
     }
   }
@@ -456,6 +454,7 @@ async function buildClientLoanPdf(
       '',
     ]],
     showFoot: 'lastPage',
+    tableWidth: contentWidth,
     styles: { fontSize: 7, cellPadding: 1.5, halign: 'center' },
     headStyles: { fillColor: [4, 120, 87] },
     footStyles: { fillColor: [226, 232, 240], textColor: [15, 23, 42], fontStyle: 'bold' },
@@ -463,22 +462,19 @@ async function buildClientLoanPdf(
     didDrawPage: () => drawClientPdfFooter(pdf, whatsappLogo),
     didParseCell: (data) => {
       const firstCell = data.row.raw as string[] | undefined
-      if (firstCell?.[0]?.startsWith('Interés pagado')) {
-        data.cell.styles.fillColor = [254, 243, 199]
-        data.cell.styles.textColor = [120, 53, 15]
-      } else if (firstCell?.[6] === 'Pagado solo intereses') {
+      if (firstCell?.[0]?.startsWith('Int-')) {
         data.cell.styles.fillColor = [254, 243, 199]
         data.cell.styles.textColor = [120, 53, 15]
       }
     },
     columnStyles: {
-      0: { cellWidth: 14 },
-      1: { cellWidth: 26 },
-      2: { cellWidth: 32 },
-      3: { cellWidth: 25 },
-      4: { cellWidth: 28 },
+      0: { cellWidth: 16 },
+      1: { cellWidth: 29 },
+      2: { cellWidth: 27 },
+      3: { cellWidth: 22 },
+      4: { cellWidth: 25 },
       5: { cellWidth: 33 },
-      6: { cellWidth: 24 },
+      6: { cellWidth: 30 },
     },
   })
 

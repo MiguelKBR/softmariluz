@@ -38,27 +38,57 @@ revoke all on function public.can_manage() from public, anon;
 grant execute on function public.current_user_cartera_id() to authenticated;
 grant execute on function public.can_manage() to authenticated;
 
-update public.perfiles as profile
-set rol = 'admin', cartera_id = null
-from auth.users as auth_user
-where auth_user.id = profile.usuario_id
-  and lower(auth_user.email) = 'miguelfarias11sep@gmail.com';
+do $$
+declare
+  v_admin_id uuid;
+  v_manager_id uuid;
+  v_reader_id uuid;
+  v_wallet_mariluz_id uuid;
+  v_wallet_francisco_id uuid;
+begin
+  select id into v_admin_id
+  from auth.users
+  where lower(email) = 'miguelfarias11sep@gmail.com';
 
-update public.perfiles as profile
-set rol = 'gestor', cartera_id = wallet.id
-from auth.users as auth_user
-cross join public.carteras as wallet
-where auth_user.id = profile.usuario_id
-  and lower(auth_user.email) = 'investementsrc@gmail.com'
-  and wallet.clave = 'y';
+  select id into v_manager_id
+  from auth.users
+  where lower(email) = 'investementsrc@gmail.com';
 
-update public.perfiles as profile
-set rol = 'lector', cartera_id = wallet.id
-from auth.users as auth_user
-cross join public.carteras as wallet
-where auth_user.id = profile.usuario_id
-  and lower(auth_user.email) = 'ponzonjuan0908@gmail.com'
-  and wallet.clave = 'x';
+  select id into v_reader_id
+  from auth.users
+  where lower(email) = 'ponzonjuan0908@gmail.com';
+
+  select id into v_wallet_mariluz_id
+  from public.carteras
+  where clave = 'y';
+
+  select id into v_wallet_francisco_id
+  from public.carteras
+  where clave = 'x';
+
+  if v_admin_id is null or v_manager_id is null or v_reader_id is null then
+    raise exception 'Crea primero en Supabase Auth las cuentas de Miguel, Mariluz y Francisco.';
+  end if;
+  if v_wallet_mariluz_id is null or v_wallet_francisco_id is null then
+    raise exception 'No se encontraron las carteras Mariluz (y) y Francisco (x).';
+  end if;
+  if v_admin_id = v_manager_id
+    or v_admin_id = v_reader_id
+    or v_manager_id = v_reader_id
+  then
+    raise exception 'Las tres cuentas deben pertenecer a usuarios distintos.';
+  end if;
+
+  insert into public.perfiles (usuario_id, rol, cartera_id)
+  values
+    (v_admin_id, 'admin', null),
+    (v_manager_id, 'gestor', v_wallet_mariluz_id),
+    (v_reader_id, 'lector', v_wallet_francisco_id)
+  on conflict (usuario_id) do update
+  set rol = excluded.rol,
+      cartera_id = excluded.cartera_id;
+end;
+$$;
 
 alter table public.deudores
   drop constraint if exists deudores_cartera_identificacion_unique,

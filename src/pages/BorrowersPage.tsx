@@ -200,7 +200,7 @@ export function BorrowersPage() {
     setErrorMessage(null)
     try {
       let permittedWallets: Wallet[] = []
-      if (canDelete) {
+      if (canManage) {
         const { data, error } = await supabase
           .from('carteras')
           .select('id, clave, nombre')
@@ -269,7 +269,7 @@ export function BorrowersPage() {
     } finally {
       setLoading(false)
     }
-  }, [canDelete, profile, walletFilter])
+  }, [canManage, profile, walletFilter])
 
   useEffect(() => {
     queueMicrotask(() => void loadData())
@@ -277,13 +277,13 @@ export function BorrowersPage() {
 
   useEffect(() => {
     if (
-      canDelete &&
+      canManage &&
       wallets.length > 0 &&
       !wallets.some((wallet) => wallet.id === walletFilter)
     ) {
       setWalletFilter(wallets[0]!.id)
     }
-  }, [canDelete, setWalletFilter, walletFilter, wallets])
+  }, [canManage, setWalletFilter, walletFilter, wallets])
 
   function updateValue(name: keyof BorrowerFormValues, value: string) {
     if (name === 'telefono') value = formatUsPhoneInput(value)
@@ -417,18 +417,18 @@ export function BorrowersPage() {
           throw pathError
         }
 
-        if (editing?.documento_path && canDelete) {
+        if (editing?.documento_path && canManage) {
           const { error: oldDocumentError } = await supabase.storage
             .from('documentos-identidad')
             .remove([editing.documento_path])
           if (oldDocumentError) {
             console.error('No se pudo retirar el documento anterior.', oldDocumentError)
             saveNotice =
-              'El deudor se guardó, pero no se pudo retirar el documento anterior. Pide al administrador que lo revise.'
+              'El deudor se guardó, pero no se pudo retirar el documento anterior. Vuelve a intentarlo o pide soporte al administrador.'
           }
         } else if (editing?.documento_path) {
           saveNotice =
-            'El deudor se guardó, pero el documento anterior permanece en Storage. Pide al administrador con control total que lo retire.';
+            'El deudor se guardó, pero el documento anterior permanece en Storage. Pide soporte al administrador.';
         }
       }
 
@@ -500,7 +500,7 @@ export function BorrowersPage() {
 
   const filteredBorrowers = borrowers.filter((borrower) => {
     const matchesWallet =
-      canDelete
+      canManage
         ? !walletFilter || borrower.cartera_id === walletFilter
         : borrower.cartera_id === profile?.carteraId
     const normalizedSearch = search.trim().toLocaleLowerCase()

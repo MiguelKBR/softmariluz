@@ -14,7 +14,7 @@ import {
   YAxis,
 } from 'recharts'
 import { useAuth } from '../auth/useAuth'
-import { canManageRole, hasFullControl } from '../auth/types'
+import { canManageRole } from '../auth/types'
 import {
   centsToDatabaseNumber,
   formatMoney,
@@ -93,6 +93,25 @@ function monthKey(timestamp: string) {
   return `${part('year')}-${part('month')}`
 }
 
+function wrapChartLabel(value: string, maxLength = 20) {
+  const words = value.split(' ')
+  const lines: string[] = []
+  let line = ''
+
+  for (const word of words) {
+    const nextLine = line ? `${line} ${word}` : word
+    if (line && nextLine.length > maxLength) {
+      lines.push(line)
+      line = word
+    } else {
+      line = nextLine
+    }
+  }
+
+  if (line) lines.push(line)
+  return lines
+}
+
 function recentMonthKeys(count: number) {
   const today = currentDateInTimeZone()
   const [year, month] = today.split('-').map(Number)
@@ -117,7 +136,7 @@ function signedMoney(value: number) {
 export function CashControlPage() {
   const { profile } = useAuth()
   const canManage = canManageRole(profile?.role)
-  const canReset = hasFullControl(profile?.role)
+  const canReset = canManage
   const [control, setControl] = useState<CashControl | null>(null)
   const [movements, setMovements] = useState<CashMovement[]>([])
   const [movementType, setMovementType] =
@@ -332,7 +351,7 @@ export function CashControlPage() {
 
     return [
       {
-        name: 'Pagos recibidos (capital)',
+        name: 'Pagos recibidos',
         value: Number(totalsByCategory.get('pago_recibido') ?? 0n) / 100,
         color: '#bfdbfe',
       },
@@ -550,19 +569,19 @@ export function CashControlPage() {
               {
                 label: 'Saldo disponible',
                 value: formatMoney(totals.balance),
-                title: 'Este dinero es lo que debe estar en el banco.',
+                title: 'Este dinero es lo que debe estar en el banco',
                 color: 'border-emerald-800 bg-emerald-800 text-white',
               },
               {
                 label: 'Pagos recibidos',
                 value: formatMoney(totals.payments),
-                title: 'Dinero movido en su totalidad por pagos recibidos.',
+                title: 'Dinero movido en su totalidad',
                 color: 'border-blue-200 bg-blue-100 text-slate-950',
               },
               {
                 label: 'Intereses recibidos',
                 value: formatMoney(totals.interest),
-                title: 'Ganancias recibidas por pago de intereses.',
+                title: 'Ganancias recibidas por pago de intereses',
                 color: 'border-green-200 bg-green-100 text-slate-950',
               },
               {
@@ -575,7 +594,7 @@ export function CashControlPage() {
                 label: 'Dinero reinvertido',
                 value: formatMoney(totals.reinvested),
                 title:
-                  'Total neto de desembolsos de préstamos desde el inicio del control. Se financia con salario, intereses recibidos y capital recuperado.',
+                  'Es el dinero que se vuelve a prestar. Puede salir del salario, de los intereses cobrados o del capital que devuelven los clientes.',
                 color: 'border-amber-200 bg-amber-100 text-slate-950',
               },
               {
@@ -584,16 +603,43 @@ export function CashControlPage() {
                 title: 'Gastos personales descontados del saldo disponible.',
                 color: 'border-red-200 bg-red-100 text-slate-950',
               },
-            ].map((card) => (
-              <article
-                key={card.label}
-                title={card.title}
-                className={`rounded-2xl border p-5 shadow-sm ${card.color}`}
-              >
-                <p className="text-sm">{card.label}</p>
-                <p className="mt-2 text-2xl font-semibold">{card.value}</p>
-              </article>
-            ))}
+            ].map((card) => {
+              const hasCustomTooltip = [
+                'Saldo disponible',
+                'Pagos recibidos',
+                'Intereses recibidos',
+                'Dinero reinvertido',
+              ].includes(card.label)
+              const tooltipId = `cash-${card.label
+                .toLowerCase()
+                .replace(/\s+/g, '-')}-tooltip`
+
+              return (
+                <div
+                  key={card.label}
+                  className={hasCustomTooltip ? 'group relative' : undefined}
+                >
+                  <article
+                    title={hasCustomTooltip ? undefined : card.title}
+                    tabIndex={hasCustomTooltip ? 0 : undefined}
+                    aria-describedby={hasCustomTooltip ? tooltipId : undefined}
+                    className={`rounded-2xl border p-5 shadow-sm ${card.color}`}
+                  >
+                    <p className="text-sm">{card.label}</p>
+                    <p className="mt-2 text-2xl font-semibold">{card.value}</p>
+                  </article>
+                  {hasCustomTooltip && (
+                    <span
+                      id={tooltipId}
+                      role="tooltip"
+                      className="pointer-events-none invisible absolute left-1/2 top-full z-30 mt-2 w-64 max-w-[calc(100vw-2rem)] -translate-x-1/2 rounded-md border border-slate-200 bg-white px-3 py-2 text-sm font-normal text-slate-800 opacity-0 shadow-lg transition-opacity group-hover:visible group-hover:opacity-100 group-focus-within:visible group-focus-within:opacity-100"
+                    >
+                      {card.title}
+                    </span>
+                  )}
+                </div>
+              )
+            })}
           </section>
 
           <section className="mt-7 grid gap-5 lg:grid-cols-[1.4fr_1fr]">
@@ -602,8 +648,7 @@ export function CashControlPage() {
                 Entradas y usos del dinero
               </h2>
               <p className="mt-1 text-sm text-slate-600">
-                Totales del periodo seleccionado. La escala muestra importes en
-                dólares, no porcentajes.
+                Totales del periodo seleccionado.
               </p>
               <div className="mt-5 h-80">
                 <ResponsiveContainer width="100%" height="100%">
@@ -615,7 +660,37 @@ export function CashControlPage() {
                   >
                     <CartesianGrid strokeDasharray="3 3" horizontal={false} />
                     <XAxis type="number" hide />
-                    <YAxis type="category" dataKey="name" hide />
+                    <YAxis
+                      type="category"
+                      dataKey="name"
+                      width={145}
+                      axisLine={false}
+                      tickLine={false}
+                      tick={({ x = 0, y = 0, payload }) => {
+                        const lines = wrapChartLabel(String(payload.value))
+                        const firstLineDy = lines.length > 1 ? -6 : 4
+                        return (
+                          <g transform={`translate(${x},${y})`}>
+                            <text
+                              fill="#1e293b"
+                              fontSize={11}
+                              fontWeight={600}
+                              textAnchor="end"
+                            >
+                              {lines.map((line, index) => (
+                                <tspan
+                                  key={`${line}-${index}`}
+                                  x={-8}
+                                  dy={index === 0 ? firstLineDy : 13}
+                                >
+                                  {line}
+                                </tspan>
+                              ))}
+                            </text>
+                          </g>
+                        )
+                      }}
+                    />
                     <Tooltip
                       formatter={(value) => [
                         formatMoney(BigInt(Math.round(Number(value) * 100))),
@@ -625,13 +700,6 @@ export function CashControlPage() {
                       {chartData.map((item) => (
                         <Cell key={item.name} fill={item.color} />
                       ))}
-                      <LabelList
-                        dataKey="name"
-                        position="insideLeft"
-                        fill="#1e293b"
-                        fontSize={12}
-                        fontWeight={600}
-                      />
                       <LabelList
                         dataKey="value"
                         position="right"
@@ -652,7 +720,7 @@ export function CashControlPage() {
                 Distribución del periodo
               </h2>
               <p className="mt-1 text-sm text-slate-600">
-                Pagos de capital e intereses, salario, desembolsos netos y gastos del periodo.
+                Pagos de capital e intereses, salario, desembolsos y gastos del periodo.
               </p>
               {doughnutData.length === 0 ? (
                 <div className="mt-5 flex h-80 items-center justify-center rounded-xl bg-slate-50 text-center text-sm text-slate-500">
@@ -698,6 +766,9 @@ export function CashControlPage() {
                         verticalAlign="bottom"
                         iconType="circle"
                         iconSize={8}
+                        formatter={(value) => (
+                          <span style={{ color: '#0f172a' }}>{value}</span>
+                        )}
                         wrapperStyle={{ fontSize: '12px' }}
                       />
                     </PieChart>

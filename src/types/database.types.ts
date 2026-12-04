@@ -535,6 +535,10 @@ export type Database = {
       current_user_cartera_id: { Args: never; Returns: string }
       current_user_role: { Args: never; Returns: string }
       can_manage: { Args: never; Returns: boolean }
+      can_access_cartera: {
+        Args: { p_cartera_id: string }
+        Returns: boolean
+      }
       iniciar_control_caja: {
         Args: never
         Returns: string

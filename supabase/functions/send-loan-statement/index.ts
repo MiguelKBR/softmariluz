@@ -168,8 +168,10 @@ Deno.serve(async (request) => {
   if (profileError) {
     return respond(500, { error: 'No fue posible validar tu permiso.' })
   }
-  if (profile?.rol !== 'admin') {
-    return respond(403, { error: 'Solo el administrador puede enviar extractos.' })
+  if (profile?.rol !== 'admin' && profile?.rol !== 'gestor') {
+    return respond(403, {
+      error: 'No tienes permiso para enviar extractos de préstamos.',
+    })
   }
 
   const { data: loan, error: loanError } = await supabase
@@ -183,7 +185,6 @@ Deno.serve(async (request) => {
   if (!loan) {
     return respond(404, { error: 'No se encontró el préstamo solicitado.' })
   }
-
   const { data: borrower, error: borrowerError } = await supabase
     .from('deudores')
     .select('nombre, email')

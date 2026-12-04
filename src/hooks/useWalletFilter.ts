@@ -1,6 +1,12 @@
-import { useEffect, useState } from 'react'
+import {
+  useEffect,
+  useState,
+  type Dispatch,
+  type SetStateAction,
+} from 'react'
 
 const storageKey = 'prestamos:admin:wallet-filter'
+const ignoreWalletFilterUpdate: Dispatch<SetStateAction<string>> = () => undefined
 
 function readStoredFilter() {
   try {
@@ -27,7 +33,7 @@ export function useWalletFilter(
   }, [adminFilter, isAdmin])
 
   if (!isAdmin) {
-    return [assignedWalletId ?? '', () => undefined] as const
+    return [assignedWalletId ?? '', ignoreWalletFilterUpdate] as const
   }
 
   return [adminFilter, setAdminFilter] as const

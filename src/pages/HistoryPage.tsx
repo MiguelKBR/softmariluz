@@ -49,7 +49,7 @@ export function HistoryPage() {
   const canDelete = hasFullControl(profile?.role)
   const [wallets, setWallets] = useState<Wallet[]>([])
   const [walletFilter, setWalletFilter] = useWalletFilter(
-    canDelete,
+    canManage,
     profile?.carteraId,
   )
   const [borrowers, setBorrowers] = useState<HistoryBorrower[]>([])
@@ -73,7 +73,7 @@ export function HistoryPage() {
     setErrorMessage(null)
     try {
       let permittedWallets: Wallet[] = []
-      if (canDelete) {
+      if (canManage) {
         const { data, error } = await supabase
           .from('carteras')
           .select('id, nombre')
@@ -90,7 +90,7 @@ export function HistoryPage() {
         permittedWallets = data ? [data] : []
       }
       if (
-        canDelete &&
+        canManage &&
         permittedWallets[0] &&
         !permittedWallets.some((wallet) => wallet.id === walletFilter)
       ) {
@@ -126,7 +126,7 @@ export function HistoryPage() {
     } finally {
       setLoading(false)
     }
-  }, [canDelete, profile, setWalletFilter, walletFilter])
+  }, [canManage, profile, setWalletFilter, walletFilter])
 
   useEffect(() => {
     queueMicrotask(() => void loadData())
@@ -196,7 +196,7 @@ export function HistoryPage() {
       </div>
 
       <div className="mt-6 grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
-        {canDelete && (
+        {canManage && (
           <label className="block text-sm font-medium text-slate-800">
             Cartera
             <select
@@ -287,7 +287,7 @@ export function HistoryPage() {
                       >
                         {borrower?.nombre ?? 'Deudor'} · {loan.codigo}
                       </Link>
-                      {canDelete && (
+                      {canManage && (
                         <p className="mt-1 text-sm text-slate-500">
                           {walletById.get(loan.cartera_id) ?? 'Cartera'}
                         </p>

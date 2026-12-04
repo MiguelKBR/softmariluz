@@ -144,18 +144,22 @@ datos. No uses la clave `anon`/`publishable` para estas operaciones y no guardes
 la contraseña de PostgreSQL en el frontend ni en el repositorio. Antes de
 aplicarla, revisa el SQL y asegúrate de estar vinculando el proyecto correcto.
 
-### Crear las tres cuentas iniciales
+### Cuentas y permisos
 
-La migración crea las carteras, pero no usuarios ni contraseñas. Las tres cuentas autorizadas están vinculadas en `public.perfiles`:
+La migración no crea usuarios ni contraseñas; las cuentas se crean en Supabase
+Auth. Después asigna o crea sus filas en `public.perfiles`:
 
-- Administrador → rol `admin`, sin cartera asignada.
-- Persona X → rol `lector`, Cartera Francisco.
-- Persona Y → rol `lector`, Cartera Mariluz.
+- `miguelfarias11sep@gmail.com` → `admin`, control total y sin cartera asignada.
+- `investementsrc@gmail.com` → `gestor`, asignado a Cartera Mariluz. Puede
+  consultar y gestionar ambas carteras, crear préstamos y registrar pagos.
+  No puede borrar préstamos ni modificar préstamos terminados. Puede reiniciar
+  el Control Financiero de Mariluz.
+- `ponzonjuan0908@gmail.com` → `lector`, solo lectura de Cartera Francisco.
 
-Las cuentas las crea el usuario en Supabase Auth; sus contraseñas no se escriben
-en la migración, el código ni el script SQL. El archivo
-`supabase/bootstrap_profiles.example.sql` queda como plantilla para volver a
-asignar perfiles: reemplaza sus correos de ejemplo antes de ejecutarlo.
+Las contraseñas no se escriben en la migración, el código ni el script SQL. Si
+una cuenta ya existe en Auth pero no tiene perfil, ejecuta
+`supabase/bootstrap_profiles.example.sql` en el SQL Editor de Supabase para
+crear o actualizar los tres perfiles.
 
 La creación remota de usuarios requiere privilegios administrativos de Supabase;
 no se debe hacer desde el navegador ni con la clave pública. Una vez aplicadas
@@ -226,11 +230,12 @@ mantener la trazabilidad. Si la eliminación del documento privado falla
 después de borrar al deudor, la aplicación lo informa para que el objeto
 pendiente se limpie desde Storage.
 
-En el detalle de un préstamo, el administrador puede enviar el estado de cuenta
-PDF al correo registrado en el perfil del deudor. El correo es opcional; si no
-está registrado, la acción de envío permanece deshabilitada. El servidor valida
-la sesión y el rol de administrador y obtiene el destinatario desde la base de
-datos, no desde el navegador.
+En el detalle de un préstamo, el administrador o el gestor puede descargar el
+estado de cuenta PDF y enviarlo al correo registrado en el perfil del deudor.
+La descarga está disponible también para préstamos terminados. El
+correo es opcional; si no está registrado, la acción de envío permanece
+deshabilitada. El servidor valida la sesión, el rol y la cartera del préstamo,
+y obtiene el destinatario desde la base de datos, no desde el navegador.
 
 El envío usa la Edge Function
 `supabase/functions/send-loan-statement/index.ts` y Gmail SMTP por TLS en el
@@ -242,8 +247,8 @@ contraseña habitual de Gmail ni guardes secretos en el repositorio o en
 variables `VITE_*`. El SMTP de Gmail en Supabase requiere el puerto 465 porque
 las conexiones salientes a 25 y 587 están bloqueadas.
 
-Después de aplicar la migración del correo, despliega la función desde esta
-carpeta:
+Después de cambiar o aplicar la migración del correo, despliega la función
+actualizada desde esta carpeta:
 
 ```powershell
 npx supabase@latest functions deploy send-loan-statement

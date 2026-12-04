@@ -216,10 +216,10 @@ function InterestTooltip({
 export function DashboardPage() {
   const { profile } = useAuth()
   const canManage = profile?.role === 'admin' || profile?.role === 'gestor'
-  const isAdmin = profile?.role === 'admin'
+  const canViewAllWallets = canManage
   const [wallets, setWallets] = useState<Wallet[]>([])
   const [walletFilter, setWalletFilter] = useWalletFilter(
-    isAdmin,
+    canViewAllWallets,
     profile?.carteraId,
   )
   const selectedWalletFilter = wallets.some(
@@ -344,7 +344,7 @@ export function DashboardPage() {
     setErrorMessage(null)
     try {
       let permittedWallets: Wallet[] = []
-      if (isAdmin) {
+      if (canViewAllWallets) {
         const { data, error } = await client
           .from('carteras')
           .select('id, nombre')
@@ -371,7 +371,7 @@ export function DashboardPage() {
               )
               .order('created_at', { ascending: false })
               .range(from, to)
-            if (!isAdmin && profile?.carteraId) {
+            if (!canViewAllWallets && profile?.carteraId) {
               query = query.eq('cartera_id', profile.carteraId)
             }
             const { data, error } = await query
@@ -384,7 +384,7 @@ export function DashboardPage() {
               .select('id, nombre')
               .order('nombre')
               .range(from, to)
-            if (!isAdmin && profile?.carteraId) {
+            if (!canViewAllWallets && profile?.carteraId) {
               query = query.eq('cartera_id', profile.carteraId)
             }
             const { data, error } = await query
@@ -397,7 +397,7 @@ export function DashboardPage() {
               .select('id, prestamo_id, fecha_vencimiento, capital, intereses, monto, estado')
               .order('fecha_vencimiento')
               .range(from, to)
-            if (!isAdmin && profile?.carteraId) {
+            if (!canViewAllWallets && profile?.carteraId) {
               query = query.eq('cartera_id', profile.carteraId)
             }
             const { data, error } = await query
@@ -412,7 +412,7 @@ export function DashboardPage() {
               )
               .order('pagado_en')
               .range(from, to)
-            if (!isAdmin && profile?.carteraId) {
+            if (!canViewAllWallets && profile?.carteraId) {
               query = query.eq('cartera_id', profile.carteraId)
             }
             const { data, error } = await query
@@ -432,7 +432,7 @@ export function DashboardPage() {
     } finally {
       setLoading(false)
     }
-  }, [isAdmin, profile])
+  }, [canViewAllWallets, profile])
 
   useEffect(() => {
     queueMicrotask(() => void loadData())
@@ -440,13 +440,13 @@ export function DashboardPage() {
 
   useEffect(() => {
     if (
-      isAdmin &&
+      canViewAllWallets &&
       wallets.length > 0 &&
       !wallets.some((wallet) => wallet.id === walletFilter)
     ) {
       setWalletFilter(wallets[0]!.id)
     }
-  }, [isAdmin, setWalletFilter, walletFilter, wallets])
+  }, [canViewAllWallets, setWalletFilter, walletFilter, wallets])
 
   const visibleData = useMemo(() => {
     const walletIds = new Set(
@@ -687,7 +687,7 @@ export function DashboardPage() {
       <div className="flex flex-col gap-4 sm:flex-row sm:items-end sm:justify-between">
         <div>
           <p className="text-sm font-semibold text-emerald-700">
-            {isAdmin ? 'Resumen de cartera' : 'Resumen de tu cartera'}
+            {canViewAllWallets ? 'Resumen de cartera' : 'Resumen de tu cartera'}
           </p>
           <h1 className="mt-2 text-3xl font-semibold tracking-tight text-slate-950">
             Dashboard
@@ -720,7 +720,7 @@ export function DashboardPage() {
               Reportes PDF
             </h2>
             <p className="mt-1 text-sm text-slate-600">
-              {isAdmin
+              {canViewAllWallets
                 ? 'Elige una cartera y descarga el consolidado de préstamos activos o terminados.'
                 : 'Descarga los consolidados de préstamos activos o terminados de tu cartera.'}
             </p>
@@ -768,7 +768,7 @@ export function DashboardPage() {
         </section>
       )}
 
-      {isAdmin && wallets.length > 0 && (
+      {canViewAllWallets && wallets.length > 0 && (
         <label className="mt-6 block max-w-sm text-sm font-medium text-slate-800">
           Filtrar por cartera
           <select
@@ -849,7 +849,7 @@ export function DashboardPage() {
               </p>
               <div className="mt-5 h-72 w-full">
                 <ResponsiveContainer width="100%" height="100%">
-                  <ComposedChart data={report.months} margin={{ top: 8, right: 4, left: 0, bottom: 4 }}>
+                  <ComposedChart data={report.months} margin={{ top: 24, right: 4, left: 0, bottom: 4 }}>
                     <defs>
                       <linearGradient id="monthly-loan-gradient" x1="0" y1="0" x2="0" y2="1">
                         <stop offset="0%" stopColor="#10b981" stopOpacity={0.95} />
@@ -883,7 +883,20 @@ export function DashboardPage() {
                       name="Dinero prestado"
                       fill="url(#monthly-loan-gradient)"
                       radius={[6, 6, 0, 0]}
-                    />
+                    >
+                      <LabelList
+                        dataKey="lent"
+                        position="top"
+                        fill="#0f172a"
+                        fontSize={10}
+                        offset={8}
+                        formatter={(value) =>
+                          typeof value === 'number' && value > 0
+                            ? currencyTick(value)
+                            : ''
+                        }
+                      />
+                    </Bar>
                     <Line
                       yAxisId="borrowers"
                       dataKey="borrowers"
@@ -978,7 +991,25 @@ export function DashboardPage() {
                   if (!row) return null
                   return (
                   <li key={group.id} className="px-3 py-3 sm:px-5 sm:py-4">
-                    <details className="group overflow-hidden rounded-xl border border-slate-200 bg-white">
+                    <details
+                      className="group overflow-hidden rounded-xl border border-slate-200 bg-white"
+                      onToggle={(event) => {
+                        const details = event.currentTarget
+                        if (!details.open) return
+                        window.requestAnimationFrame(() => {
+                          details
+                            .querySelector<HTMLElement>('[data-expanded-content]')
+                            ?.scrollIntoView({
+                              behavior: window.matchMedia(
+                                '(prefers-reduced-motion: reduce)',
+                              ).matches
+                                ? 'instant'
+                                : 'smooth',
+                              block: 'start',
+                            })
+                        })
+                      }}
+                    >
                       <summary className="flex cursor-pointer list-none items-center justify-between gap-3 p-4 marker:hidden hover:bg-slate-50 [&::-webkit-details-marker]:hidden sm:px-5">
                         <div>
                           <span className="block text-lg font-semibold text-slate-950 sm:text-xl">
@@ -1000,7 +1031,7 @@ export function DashboardPage() {
                                 : 'Activo'}
                             </span>
                           </span>
-                          {isAdmin && (
+                          {canViewAllWallets && (
                             <span className="mt-1 block text-sm text-slate-500">
                               {row.walletName}
                             </span>
@@ -1019,7 +1050,10 @@ export function DashboardPage() {
                           />
                         </svg>
                       </summary>
-                      <div className="border-t border-slate-200 p-3 sm:p-5">
+                      <div
+                        data-expanded-content
+                        className="scroll-mt-20 border-t border-slate-200 p-3 sm:p-5"
+                      >
                         {group.loans.length > 1 && (
                           <label className="mb-4 block max-w-sm text-sm font-medium text-slate-800">
                             Seleccionar préstamo por código
